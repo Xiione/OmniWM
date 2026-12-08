@@ -4,6 +4,10 @@
 import Foundation
 
 extension IntentLedger {
+    var activeManagedRequest: ManagedFocusRequest? {
+        lastIntent { $0.phase == .pending && $0.kind.isFocusWindow }?.asManagedFocusRequest
+    }
+
     func lastIntentIndex(where predicate: (Intent) -> Bool) -> Int? {
         let entries = entries
         var index = entries.endIndex
@@ -32,7 +36,7 @@ extension IntentLedger {
         return matches
     }
 
-    private static let lateEchoWindow: Duration = .seconds(1)
+    static let lateEchoWindow: Duration = .seconds(1)
     func classifyFocusObservation(token: WindowToken) -> EchoClassification {
         if let intent = openFocusIntent(token: token) {
             return .echoOf(intent)

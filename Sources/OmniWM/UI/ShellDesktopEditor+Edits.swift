@@ -23,7 +23,10 @@ extension ShellDesktopEditor {
     }
 
     func inherited(for monitor: Monitor) -> ResolvedBarSettings {
-        barSettings.resolved(for: monitor, includingProfileMonitor: false)
+        settings.workspaceBar.isolated(profileOverride: barOverride).resolved(
+            for: monitor,
+            includingProfileMonitor: false
+        )
     }
 
     func monitorSettings(for monitor: Monitor) -> MonitorBarSettings {
@@ -40,10 +43,11 @@ extension ShellDesktopEditor {
     }
 
     func status(for widget: String) -> (state: String, error: String?)? {
-        guard scope == .active, let report = controller.workspaceBarManager.shellHost?.widgetReport,
-              report.profile == selectedStyle, let entry = report.widgets.first(where: { $0.name == widget })
+        guard scope == .active, let host = controller.workspaceBarManager.shellHost,
+              host.config.profile == selectedStyle, let entry = host.widgets[widget]
         else { return nil }
-        return (entry.state, entry.error)
+        let status = entry.runtimeStatus
+        return (status.state.rawValue, status.error)
     }
 
     func barTarget(_ key: String, table: String = "workspaceBar") -> ShellSettingsWriteQueue.Target {
@@ -95,6 +99,20 @@ extension ShellDesktopEditor {
     func resetDisplay(_ monitor: Monitor) {
         let profile = selectedStyle
         perform { [configuration] in try await configuration.updateMonitor(monitor, profile: profile, change: nil) }
+    }
+
+    func resetSavedDisplay(_ row: MonitorBarSettings, key: String?, profile: String) {
+        perform { [configuration] in try await configuration.resetSavedMonitor(row, key: key, profile: profile) }
+    }
+
+    func resetSharedDisplay(_ target: MonitorOverrideTarget, change: ((inout MonitorBarSettings) -> Void)?) {
+        guard var row = target.settings(in: settings.workspaceBar.monitorOverrides) else { return }
+        change?(&row)
+        target.store(
+            change == nil || row.overriddenKeys.isEmpty ? nil : row,
+            in: &settings.workspaceBar.monitorOverrides
+        )
+        controller.updateWorkspaceBarSettings()
     }
 
     func setWidget(_ value: ShellComponentValue?, widget: String, key: String, continuous: Bool = false) {
@@ -247,6 +265,8 @@ extension ShellDesktopEditor {
             try await operation()
             await reload()
             return true
+        } catch is CancellationError {
+            return false
         } catch {
             problem = error.localizedDescription
             return false

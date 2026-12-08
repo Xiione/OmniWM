@@ -12,6 +12,10 @@ final class BorderSettings {
         didSet { onChange?() }
     }
 
+    var enabledUntracked: Bool {
+        _enabled
+    }
+
     var width = BorderSettings.defaults.width {
         didSet { onChange?() }
     }
@@ -29,6 +33,14 @@ final class BorderSettings {
     }
 
     var glow = BorderSettings.defaults.glow {
+        didSet { onChange?() }
+    }
+
+    var floatingColor = BorderSettings.defaults.floatingColor {
+        didSet { onChange?() }
+    }
+
+    var floatingDarkColor = BorderSettings.defaults.floatingDarkColor {
         didSet { onChange?() }
     }
 
@@ -50,7 +62,9 @@ final class BorderSettings {
             color: color,
             darkColor: darkColor,
             gradient: gradient,
-            glow: glow
+            glow: glow,
+            floatingColor: floatingColor,
+            floatingDarkColor: floatingDarkColor
         )
     }
 
@@ -63,6 +77,8 @@ final class BorderSettings {
         darkColor = Self.validatedColor(values.darkColor, keepingPrevious: darkColor)
         gradient = Self.validatedGradient(values.gradient, fallback: gradient)
         glow = Self.validatedGlow(values.glow, fallback: glow)
+        floatingColor = Self.validatedColor(values.floatingColor, keepingPrevious: floatingColor)
+        floatingDarkColor = Self.validatedColor(values.floatingDarkColor, keepingPrevious: floatingDarkColor)
     }
 
     private static func validatedWidth(_ width: Double) -> Double {

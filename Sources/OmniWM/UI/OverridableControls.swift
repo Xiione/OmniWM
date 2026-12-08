@@ -35,6 +35,7 @@ struct SettingsValueText: View {
 }
 
 struct SettingsSliderRow: View {
+    var field: SettingsFieldMark?
     let label: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -47,19 +48,20 @@ struct SettingsSliderRow: View {
     var body: some View {
         LabeledContent(label) {
             HStack {
-                Slider(value: $value, in: range, step: step) {
-                    Text(label)
-                }
-                .labelsHidden()
-                .accessibilityLabel(label)
-                .accessibilityValue(valueText)
-
-                SettingsValueText(text: valueText, width: valueWidth)
+                SettingsValueSlider(
+                    label: label,
+                    value: $value,
+                    range: range,
+                    step: step,
+                    valueText: valueText,
+                    width: valueWidth
+                )
                 if let resetAction {
                     ResetIconButton(title: resetHelp, action: resetAction)
                 }
             }
         }
+        .settingsField(field)
     }
 }
 
@@ -92,45 +94,34 @@ struct SettingsNumberStepperRow: View {
     }
 }
 
-struct MonitorScopeSection: View {
-    @Binding var selectedMonitor: Monitor.ID?
-    let monitors: [Monitor]
-    let hasOverrides: (Monitor) -> Bool
-    let reset: (Monitor) -> Void
+struct MonitorScopeSection<Row: MonitorSettingsType>: View where Row.ID == UUID {
+    @Binding var selection: MonitorOverrideTarget.ID?
+    let choices: [MonitorOverrideTarget]
+    let rows: [Row]
+    let field: SettingsFieldID
+    let reset: (MonitorOverrideTarget) -> Void
 
     var body: some View {
         Section("Display") {
-            Picker("Configure", selection: $selectedMonitor) {
-                Text("All Displays").tag(nil as Monitor.ID?)
-                if !monitors.isEmpty {
-                    Divider()
-                    ForEach(monitors, id: \.id) { monitor in
-                        HStack {
-                            Text(monitor.name)
-                            if monitor.isMain {
-                                Text("(Main)")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .tag(monitor.id as Monitor.ID?)
-                    }
-                }
-            }
-
-            if let monitorId = selectedMonitor,
-               let monitor = monitors.first(where: { $0.id == monitorId })
-            {
+            MonitorOverridePicker(
+                title: "Configure",
+                allDisplays: "All Displays",
+                choices: choices,
+                selection: $selection
+            )
+            if let target = choices.first(where: { $0.id == selection }) {
+                let row = target.settings(in: rows)?.id.uuidString
+                if let identifier = target
+                    .savedIdentifier { Text(verbatim: identifier).font(.caption).textSelection(.enabled) }
                 LabeledContent("Overrides") {
                     HStack {
-                        Text(hasOverrides(monitor) ? String(localized: "Custom") :
-                            String(localized: "Using global defaults"))
+                        Text(row != nil ? String(localized: "Custom") : String(localized: "Using global defaults"))
                             .foregroundStyle(.secondary)
-                        Button("Reset Display Overrides") {
-                            reset(monitor)
-                        }
-                        .disabled(!hasOverrides(monitor))
+                        Button("Reset Display Overrides") { reset(target) }
+                            .disabled(row == nil)
                     }
                 }
+                .settingsField(field, row: row)
             }
         }
     }
@@ -175,6 +166,7 @@ struct OverrideStatus: View {
 }
 
 struct OverridableToggle: View {
+    var field: SettingsFieldMark?
     let label: String
     let value: Bool?
     let globalValue: Bool
@@ -204,10 +196,12 @@ struct OverridableToggle: View {
         } label: {
             Text(label)
         }
+        .settingsField(field)
     }
 }
 
 struct OverridablePicker<T: Hashable & Identifiable>: View {
+    var field: SettingsFieldMark?
     let label: String
     let value: T?
     let globalValue: T
@@ -241,10 +235,12 @@ struct OverridablePicker<T: Hashable & Identifiable>: View {
                 OverrideStatus(label: label, isOverridden: isOverridden, onReset: onReset)
             }
         }
+        .settingsField(field)
     }
 }
 
 struct OverridableSlider: View {
+    var field: SettingsFieldMark?
     let label: String
     let value: Double?
     let globalValue: Double
@@ -266,19 +262,12 @@ struct OverridableSlider: View {
         LabeledContent(label) {
             HStack {
                 let displayValue = formatter(effectiveValue)
-                Slider(value: Binding(
-                    get: { effectiveValue },
-                    set: { onChange($0) }
-                ), in: range, step: step) {
-                    Text(label)
-                }
-                .labelsHidden()
-                .accessibilityLabel(label)
-                .accessibilityValue(displayValue)
-
-                SettingsValueText(text: displayValue, width: 48)
+                SettingsValueSlider(label: label, value: Binding(
+                    get: { effectiveValue }, set: { onChange($0) }
+                ), range: range, step: step, valueText: displayValue, width: 48, formatDraft: formatter)
                 OverrideStatus(label: label, isOverridden: isOverridden, onReset: onReset)
             }
         }
+        .settingsField(field)
     }
 }

@@ -7,11 +7,29 @@ import Foundation
 import IOKit.hidsystem
 
 extension HotkeyCenter {
+    func hotkeyHealthFacts() -> HotkeyHealthFacts {
+        HotkeyHealthFacts(
+            isRunning: isRunning,
+            isHyperTriggerActive: hyperTrigger.isActive,
+            hyperTriggerTapInstalled: hyperTriggerTap != nil,
+            capsLockHyperRemapActive: capsLockHyperRemapActive,
+            systemHyperTriggerEnabled: configuration.systemHyperTrigger.isEnabled,
+            systemHyperTriggerName: configuration.systemHyperTrigger.humanReadableString,
+            systemHyperTriggerFailure: systemHyperTriggerFailure.map { "\($0)" },
+            suppressedHotkeyCount: heldTapKeys.suppressedCount,
+            registrationFailureCount: registrationFailures.count,
+            sideSpecificCount: sideSpecificDispatch.count,
+            bindingCount: configuration.bindings.count,
+            bindings: Self.bindingFacts(for: configuration.bindings),
+            keyboardMode: keyboardModeInput.kind.rawValue
+        )
+    }
+
     nonisolated static func bindingFacts(for bindings: [HotkeyBinding]) -> [HotkeyBindingFact] {
         let failures = registrationPlan(for: bindings).failures
         return bindings.compactMap { binding in
             let trigger = binding.binding
-            guard !trigger.isUnassigned else { return nil }
+            guard !binding.command.isPresentationLocal, !trigger.isUnassigned else { return nil }
             let route = failures[binding.command].map { "unregistered(\($0))" } ?? registeredRoute(for: trigger)
             return HotkeyBindingFact(command: binding.command.displayName, display: trigger.displayString, route: route)
         }
@@ -41,7 +59,7 @@ extension HotkeyCenter {
     }
 
     nonisolated static func registrationPlan(for bindings: [HotkeyBinding]) -> HotkeyRegistrationPlan {
-        let candidates = bindings.filter { !$0.binding.isUnassigned }
+        let candidates = bindings.filter { !$0.command.isPresentationLocal && !$0.binding.isUnassigned }
 
         var failures: [HotkeyCommand: HotkeyRegistrationFailureReason] = [:]
         for index in candidates.indices {
@@ -59,7 +77,10 @@ extension HotkeyCenter {
         for candidate in candidates where failures[candidate.command] == nil {
             switch candidate.binding {
             case let .chord(binding):
-                let registration = HotkeyPlannedRegistration(binding: binding, command: candidate.command)
+                let registration = HotkeyPlannedRegistration(
+                    binding: binding, command: candidate.command,
+                    repeatWhileHeld: candidate.repeatWhileHeld, onRelease: candidate.onRelease
+                )
                 if binding.sidedModifiers.isEmpty {
                     registrations.append(registration)
                 } else {
@@ -67,7 +88,8 @@ extension HotkeyCenter {
                 }
             case let .mouseButton(binding):
                 mouseButtons[binding] = candidate.command
-            case .unassigned:
+            case .unassigned,
+                 .presentationDefault:
                 break
             }
         }

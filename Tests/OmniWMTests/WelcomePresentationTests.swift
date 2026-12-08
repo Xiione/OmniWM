@@ -2,6 +2,7 @@
 // Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
+import Carbon
 @testable import OmniWM
 import SwiftUI
 import XCTest
@@ -85,7 +86,7 @@ final class WelcomePresentationTests: XCTestCase {
         }
     }
 
-    func testClosingAReopenedWelcomeNeverSchedulesTheEvaluation() throws {
+    func testClosingAReopenedWelcomeReschedulesTheEvaluation() throws {
         for close in [Fixture.Close.primaryButton, .escape, .closeButton] {
             let fixture = Fixture()
             defer { fixture.cleanup() }
@@ -96,7 +97,7 @@ final class WelcomePresentationTests: XCTestCase {
             try fixture.close(close)
 
             XCTAssertNil(fixture.presenter.window, "\(close)")
-            XCTAssertNil(fixture.delegate.monitorSetupEvaluationTask, "\(close)")
+            XCTAssertNotNil(fixture.delegate.monitorSetupEvaluationTask, "\(close)")
         }
     }
 
@@ -142,11 +143,7 @@ final class WelcomePresentationTests: XCTestCase {
         let fixture = Fixture()
         defer { fixture.cleanup() }
         let model = StatusMenuModel(settings: fixture.settings, controller: fixture.controller)
-        model.openWelcomeAction = { settings, controller in
-            XCTAssertIdentical(settings, fixture.settings)
-            XCTAssertIdentical(controller, fixture.controller)
-            fixture.reopen()
-        }
+        fixture.controller.commandHandler.openWelcome = { [unowned fixture] in fixture.reopen() }
 
         model.openWelcome()
 
@@ -171,6 +168,163 @@ final class WelcomePresentationTests: XCTestCase {
         XCTAssertEqual(try fixture.view().reason, .firstRun)
         try fixture.close(.primaryButton)
         XCTAssertNotNil(fixture.delegate.monitorSetupEvaluationTask)
+    }
+
+    func testChangingPresetsPersistsTheNewShortcutsAndCanBeUndone() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+
+        fixture.controller.observeConfirmedSettingsEdits()
+        let manager = fixture.controller.workspaceManager
+        let workspaceName = try XCTUnwrap(fixture.settings.workspaces.configurations.first?.name)
+        let workspace = try XCTUnwrap(manager.workspaceId(for: workspaceName, createIfMissing: true))
+        let defaultLeft = try XCTUnwrap(HotkeyBindingRegistry.defaultBinding(for: "focus.left"))
+        let tilingLeft = try XCTUnwrap(WelcomePreset.tilingShortcuts[defaultLeft.id])
+
+        let first = WelcomeSetup(settings: fixture.settings)
+        first.select(.tiling)
+        XCTAssertTrue(first.apply(), first.errorMessage ?? "")
+        XCTAssertEqual(manager.activeLayoutKind(for: workspace), .dwindle)
+        let tiling = fixture.reloadSettings()
+        XCTAssertEqual(tiling.workspaces.layoutType(for: workspaceName), .dwindle)
+        XCTAssertEqual(tiling.hotkeyBindings.first { $0.id == defaultLeft.id }?.binding, tilingLeft)
+
+        let reopened = WelcomeSetup(settings: tiling)
+        XCTAssertFalse(reopened.preset.replaceShortcuts)
+        reopened.select(.scrolling)
+        reopened.preset.replaceShortcuts = true
+        XCTAssertTrue(reopened.apply(), reopened.errorMessage ?? "")
+        let scrolling = fixture.reloadSettings()
+        XCTAssertEqual(scrolling.workspaces.layoutType(for: workspaceName), .niri)
+        XCTAssertEqual(scrolling.hotkeyBindings.first { $0.id == defaultLeft.id }?.binding, defaultLeft.binding)
+
+        let displayName = "Writing"
+        let index = try XCTUnwrap(tiling.workspaces.configurations.firstIndex { $0.name == workspaceName })
+        tiling.workspaces.configurations[index].displayName = displayName
+        XCTAssertTrue(reopened.undo(), reopened.errorMessage ?? "")
+        let restored = fixture.reloadSettings()
+        XCTAssertEqual(restored.workspaces.layoutType(for: workspaceName), .dwindle)
+        XCTAssertEqual(restored.workspaces.configurations.first { $0.name == workspaceName }?.displayName, displayName)
+        XCTAssertEqual(restored.hotkeyBindings.first { $0.id == defaultLeft.id }?.binding, tilingLeft)
+    }
+
+    func testUndoRestoresSwappedBuiltInShortcuts() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+
+        let left = try XCTUnwrap(HotkeyBindingRegistry.defaultBinding(for: "focus.left"))
+        let right = try XCTUnwrap(HotkeyBindingRegistry.defaultBinding(for: "focus.right"))
+        fixture.settings.updateTrigger(for: left.id, newTrigger: right.binding)
+        fixture.settings.updateTrigger(for: right.id, newTrigger: left.binding)
+        fixture.settings.flushNow()
+
+        let setup = WelcomeSetup(settings: fixture.reloadSettings())
+        setup.select(.scrolling)
+        setup.preset.replaceShortcuts = true
+        XCTAssertTrue(setup.apply(), setup.errorMessage ?? "")
+        let applied = fixture.reloadSettings().hotkeyBindings
+        XCTAssertEqual(applied.first { $0.id == left.id }?.binding, left.binding)
+        XCTAssertEqual(applied.first { $0.id == right.id }?.binding, right.binding)
+
+        XCTAssertTrue(setup.undo(), setup.errorMessage ?? "")
+        let restored = fixture.reloadSettings().hotkeyBindings
+        XCTAssertEqual(restored.first { $0.id == left.id }?.binding, right.binding)
+        XCTAssertEqual(restored.first { $0.id == right.id }?.binding, left.binding)
+    }
+
+    func testMouseFirstApplyAndUndoKeepPresentationDefaults() {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        let defaults = HotkeyBindingRegistry.defaults().filter { $0.command.isPresentationLocal }
+        XCTAssertFalse(defaults.isEmpty)
+        XCTAssertTrue(defaults.allSatisfy { $0.binding == .presentationDefault })
+
+        let setup = WelcomeSetup(settings: fixture.settings)
+        setup.select(.macOS)
+        setup.preset.replaceShortcuts = true
+        XCTAssertTrue(setup.apply(), setup.errorMessage ?? "")
+        XCTAssertEqual(fixture.reloadSettings().hotkeyBindings.filter { $0.command.isPresentationLocal }, defaults)
+
+        XCTAssertTrue(setup.undo(), setup.errorMessage ?? "")
+        XCTAssertEqual(fixture.reloadSettings().hotkeyBindings.filter { $0.command.isPresentationLocal }, defaults)
+    }
+
+    func testPresetsPreserveAGlobalShortcutSharedWithOverview() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        let global = try XCTUnwrap(HotkeyBindingRegistry.defaultBinding(for: "focus.left"))
+        let local = try XCTUnwrap(HotkeyBindingRegistry.defaultBinding(for: "overview.nextDisplay"))
+        fixture.settings.updateTrigger(for: local.id, newTrigger: global.binding)
+        fixture.settings.flushNow()
+
+        let setup = WelcomeSetup(settings: fixture.settings)
+        setup.select(.macOS)
+        setup.preset.replaceShortcuts = true
+        XCTAssertTrue(setup.apply(), setup.errorMessage ?? "")
+        let applied = fixture.reloadSettings().hotkeyBindings
+        XCTAssertEqual(applied.first { $0.id == global.id }?.binding, .unassigned)
+        XCTAssertEqual(applied.first { $0.id == local.id }?.binding, global.binding)
+
+        XCTAssertTrue(setup.undo(), setup.errorMessage ?? "")
+        let restored = fixture.reloadSettings().hotkeyBindings
+        XCTAssertEqual(restored.first { $0.id == global.id }?.binding, global.binding)
+        XCTAssertEqual(restored.first { $0.id == local.id }?.binding, global.binding)
+
+        setup.select(.scrolling)
+        XCTAssertTrue(setup.apply(), setup.errorMessage ?? "")
+        let scrolling = fixture.reloadSettings().hotkeyBindings
+        XCTAssertEqual(scrolling.first { $0.id == global.id }?.binding, global.binding)
+        XCTAssertEqual(scrolling.first { $0.id == local.id }?.binding, global.binding)
+    }
+
+    func testUndoUsesTheCurrentHyperComposition() throws {
+        let prior = try XCTUnwrap(HyperKeyModifiers(carbonMask: KeySymbolMapper.hyperModifiers))
+        let fixture = Fixture()
+        defer {
+            fixture.cleanup()
+            KeySymbolMapper.setHyperKeyModifiers(prior)
+        }
+        let initial = fixture.settings.hyperKeyModifiers
+        let updated = try XCTUnwrap(initial.setting(UInt32(shiftKey), included: false))
+        XCTAssertNotEqual(updated, initial)
+        let factory = try XCTUnwrap(HotkeyBindingRegistry.defaultBinding(for: "openCommandPalette"))
+        let customKey = UInt32(kVK_ANSI_Period)
+        let custom = HotkeyTrigger.chord(KeyBinding(keyCode: customKey, modifiers: initial.carbonMask))
+        fixture.settings.updateTrigger(for: factory.id, newTrigger: custom)
+        fixture.settings.flushNow()
+
+        let setup = WelcomeSetup(settings: fixture.settings)
+        setup.select(.scrolling)
+        setup.preset.replaceShortcuts = true
+        XCTAssertTrue(setup.apply(), setup.errorMessage ?? "")
+        XCTAssertEqual(fixture.reloadSettings().hotkeyBindings.first { $0.id == factory.id }?.binding, factory.binding)
+
+        fixture.settings.hyperKeyModifiers = updated
+        fixture.settings.flushNow()
+        XCTAssertEqual(fixture.reloadSettings().hotkeyBindings.first { $0.id == factory.id }?.binding, factory.binding)
+
+        XCTAssertTrue(setup.undo(), setup.errorMessage ?? "")
+        let restored = fixture.reloadSettings()
+        let expected = HotkeyTrigger.chord(KeyBinding(keyCode: customKey, modifiers: updated.carbonMask))
+        XCTAssertEqual(restored.hyperKeyModifiers, updated)
+        XCTAssertEqual(restored.hotkeyBindings.first { $0.id == factory.id }?.binding, expected)
+    }
+
+    func testRejectedPresetLeavesSettingsUntouched() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        let url = fixture.settings.settingsFileURL
+        let formula = Data("return { gaps = { size = 4 * 3 } }".utf8)
+        try formula.write(to: url, options: .atomic)
+        let store = fixture.reloadSettings()
+        let before = store.toExport()
+        let setup = WelcomeSetup(settings: store)
+
+        XCTAssertFalse(setup.apply())
+        XCTAssertNotNil(setup.errorMessage)
+        XCTAssertFalse(setup.canUndo)
+        XCTAssertEqual(store.toExport(), before)
+        XCTAssertEqual(try Data(contentsOf: url), formula)
     }
 
     func testEachControlKeepsTheWelcomeOpenAndRoutesToItsSettingsSection() throws {
@@ -273,16 +427,16 @@ final class WelcomePresentationTests: XCTestCase {
     func testContentFitsTheMinimumWindowSize() {
         let fixture = Fixture()
         defer { fixture.cleanup() }
-        let bindings = HotkeyBindingRegistry.defaults()
-
-        for (hotkeys, quakeEnabled) in [(bindings, true), (bindings, false), ([], true), ([], false)] {
-            fixture.settings.hotkeyBindings = hotkeys
-            fixture.settings.quakeTerminal.enabled = quakeEnabled
-            for reason in [WelcomeReason.firstRun, .reopened] {
-                let view = WelcomeView(settings: fixture.settings, reason: reason, onOpenSettings: { _ in }, onDone: {})
-                let fitted = NSHostingController(rootView: view.fixedSize(horizontal: false, vertical: true))
-                    .sizeThatFits(in: CGSize(width: WelcomeView.minimumSize.width, height: 10_000))
-                XCTAssertEqual(fitted, WelcomeView.minimumSize, "\(hotkeys.count) bindings, Quake \(quakeEnabled)")
+        for reason in [WelcomeReason.firstRun, .reopened] {
+            for step in [WelcomeView.Step.system, .tour] {
+                let view = WelcomeView(
+                    settings: fixture.settings, reason: reason, initialStep: step,
+                    tourBindings: { fixture.settings.hotkeyBindings }, onOpenMonitorSetup: {},
+                    onOpenSettings: { _ in }, onDone: {}
+                )
+                let fitted = NSHostingController(rootView: view.fixedSize(horizontal: false, vertical: step == .system))
+                    .sizeThatFits(in: WelcomeView.minimumSize)
+                XCTAssertEqual(fitted, WelcomeView.minimumSize, "\(reason), \(step)")
             }
         }
     }
@@ -406,6 +560,18 @@ private final class Fixture {
             status: settings.monitorSetupStatus, monitors: displays, launchOverlayFinished: true
         ))
         delegate.evaluateMonitorSetupPresentation(monitors: displays)
+    }
+
+    func reloadSettings() -> SettingsStore {
+        SettingsStore(
+            persistence: SettingsFilePersistence(
+                directory: settings.settingsFileURL.deletingLastPathComponent(),
+                startWatching: false,
+                deferSaves: false
+            ),
+            runtimeState: reloadedRuntimeState(),
+            autosaveEnabled: false
+        )
     }
 
     func reloadedRuntimeState() -> RuntimeStateStore {

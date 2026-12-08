@@ -85,6 +85,20 @@ enum MonitorArrangementGeometry {
         let origin: CGPoint
     }
 
+    static func routingTileSizes(for monitors: [Monitor], alignment: MouseWarpAlignment, cell: CGSize) -> [CGSize] {
+        let physicalSizes = monitors.compactMap(\.physicalSize)
+        guard alignment != .proportional, physicalSizes.count == monitors.count else {
+            return Array(repeating: cell, count: monitors.count)
+        }
+        return routingTileSizes(for: physicalSizes, cellSide: cell.width)
+    }
+
+    static func routingTileSizes(for displaySizes: [CGSize], cellSide: CGFloat) -> [CGSize] {
+        let longestSide = displaySizes.reduce(CGFloat.zero) { max($0, $1.width, $1.height) }
+        let scale = longestSide > 0 ? cellSide / longestSide : 0
+        return displaySizes.map { CGSize(width: $0.width * scale, height: $0.height * scale) }
+    }
+
     static func gridFit(columns: Int, rows: Int, in canvas: CGSize, padding: CGFloat, spacing: CGFloat) -> GridFit {
         let columnCount = max(1, columns)
         let rowCount = max(1, rows)

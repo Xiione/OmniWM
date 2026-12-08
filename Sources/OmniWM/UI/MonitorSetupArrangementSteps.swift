@@ -103,6 +103,7 @@ struct MonitorSetupPhysicalArrangementStep: View {
     let draftMonitors: [Monitor]
     let liveMonitors: [Monitor]
     let identificationOverlayController: MonitorIdentificationOverlayController
+    var alignment = MouseWarpAlignment.proportional
 
     private var draftDisplayLabels: [Monitor.ID: MonitorDisplayLabel] {
         MonitorSettingsTabModel.displayLabels(for: draftMonitors)
@@ -112,16 +113,14 @@ struct MonitorSetupPhysicalArrangementStep: View {
         Dictionary(uniqueKeysWithValues: draftMonitors.enumerated().map { ($0.element.id, $0.offset + 1) })
     }
 
-    private var routingTiles: [RoutingArrangementCanvas.Tile] {
+    var routingTiles: [RoutingArrangementCanvas.Tile] {
         draftMonitors.compactMap { monitor in
             guard let cell = draft.cell(for: monitor.id) else { return nil }
             return RoutingArrangementCanvas.Tile(
-                id: monitor.id,
+                monitor: liveMonitors.first { $0.id == monitor.id } ?? monitor,
                 column: cell.column,
                 row: cell.row,
                 displayLabel: draftDisplayLabels[monitor.id],
-                fallbackName: monitor.name,
-                isMain: monitor.isMain,
                 identifierNumber: displayNumbers[monitor.id]
             )
         }
@@ -192,8 +191,10 @@ struct MonitorSetupPhysicalArrangementStep: View {
                     onPlace: { monitorID, column, row in
                         draft.place(monitorID, at: .init(column: column, row: row))
                     },
+                    alignment: alignment,
                     height: 230
                 )
+                .settingsField(.routingArrangements, row: draft.arrangementID?.uuidString, leaf: "monitors")
 
                 RoutingAccessibleEditor(
                     rows: routingRows,
@@ -201,6 +202,7 @@ struct MonitorSetupPhysicalArrangementStep: View {
                         draft.move(monitorID, direction: direction)
                     }
                 )
+                .settingsField(.routingArrangements, row: draft.arrangementID?.uuidString, leaf: "monitors")
 
                 routingStatus
             }

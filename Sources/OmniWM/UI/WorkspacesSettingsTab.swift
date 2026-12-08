@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
+import OmniWMAutomation
 import OmniWMIPC
 import SwiftUI
 
@@ -72,6 +73,7 @@ struct WorkspacesSettingsTab: View {
                         Text(layout.localizedDisplayName).tag(layout)
                     }
                 }
+                .settingsField(.generalDefaultLayoutType)
                 .id("Layout Algorithm")
                 .onChange(of: settings.workspaces.defaultLayoutType) { _, _ in
                     controller.updateWorkspaceConfig()
@@ -80,12 +82,29 @@ struct WorkspacesSettingsTab: View {
             .id("Default Layout")
 
             Section("Workspace Switching") {
+                Toggle("Wrap Around", isOn: Bindable(settings.workspaces).switchWrapAround)
+                    .id("Wrap Around")
+                    .settingsField(.generalWorkspaceSwitchWrapAround)
+
                 Toggle(
                     "Go Back When Switching to the Current Workspace",
                     isOn: Bindable(settings.workspaces).autoBackAndForth
                 )
+                .settingsField(.generalWorkspaceAutoBackAndForth)
                 SettingsCaption(localized:
                     "A workspace shortcut or command palette entry for the workspace you are on returns to the previous workspace instead. omniwmctl is not affected."
+                )
+            }
+
+            Section("Reopened Apps") {
+                Toggle(
+                    "Restore Windows of Reopened Apps",
+                    isOn: Bindable(settings.workspaces).restoreReopenedAppWindows
+                )
+                .id("Restore Windows of Reopened Apps")
+                .settingsField(.generalRestoreReopenedAppWindows)
+                SettingsCaption(localized:
+                    "When an app quits and opens again within two minutes, its windows go back to their workspace and Niri column width, even when an app rule names another workspace. After OmniWM or your Mac restarts, an app’s only window also comes back when its title changed."
                 )
             }
 
@@ -106,6 +125,7 @@ struct WorkspacesSettingsTab: View {
                             onEdit: { editingConfig = config },
                             onDelete: { pendingDeleteConfig = config }
                         )
+                        .settingsField(.workspaces, row: config.id.uuidString)
                     }
                 }
             } header: {
@@ -116,6 +136,7 @@ struct WorkspacesSettingsTab: View {
                         Label("Add workspace", systemImage: "plus.circle")
                     })
                     .buttonStyle(.plain)
+                    .settingsField(.workspaces)
                     .help(addButtonHelp)
                     .accessibilityLabel("Add workspace")
                 }
@@ -345,6 +366,10 @@ struct WorkspaceEditSheet: View {
         self.onCancel = onCancel
     }
 
+    private var row: String? {
+        isNew ? nil : configuration.id.uuidString
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             Text(isNew ? String(localized: "Add Workspace") : String(localized: "Edit Workspace"))
@@ -361,6 +386,7 @@ struct WorkspaceEditSheet: View {
                     get: { configuration.displayName ?? "" },
                     set: { configuration.displayName = $0.isEmpty ? nil : $0 }
                 ))
+                .settingsField(.workspaces, row: row, leaf: "displayName")
                 .id("Display Name (optional)")
                 .textFieldStyle(.roundedBorder)
 
@@ -368,6 +394,7 @@ struct WorkspaceEditSheet: View {
                     selection: $configuration.monitorAssignment,
                     connectedMonitors: connectedMonitors
                 )
+                .settingsField(.workspaces, row: row, leaf: "monitorAssignment")
 
                 Text(
                     "Main, Secondary, and Tertiary follow the Monitor Roles order in Settings > Monitors; without a ranking, Main is the macOS main display and the others follow arrangement order. Specific Display pins this workspace to the selected monitor when available."
@@ -380,6 +407,7 @@ struct WorkspaceEditSheet: View {
                         Text(layout.localizedDisplayName).tag(layout)
                     }
                 }
+                .settingsField(.workspaces, row: row, leaf: "layoutType")
                 .id("Layout")
             }
 
@@ -394,6 +422,7 @@ struct WorkspaceEditSheet: View {
                     onSave(configuration)
                 }
                 .keyboardShortcut(.defaultAction)
+                .settingsField(.workspaces, row: row)
             }
         }
         .padding()

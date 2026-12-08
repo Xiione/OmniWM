@@ -26,6 +26,7 @@ extension SettingsStore {
 
     func updateModeKey(for commandId: String, newModeKey: KeyBinding?) {
         guard let index = hotkeyBindings.firstIndex(where: { $0.id == commandId }) else { return }
+        guard !hotkeyBindings[index].command.isPresentationLocal else { return }
         hotkeyBindings[index].modeKey = HotkeyBindingRegistry.canonicalizeModeKey(newModeKey)
     }
 
@@ -41,10 +42,20 @@ extension SettingsStore {
     }
 
     func findConflicts(for trigger: HotkeyTrigger, excluding commandId: String) -> [HotkeyBinding] {
-        hotkeyBindings.filter { hotkeyBinding in
-            hotkeyBinding.id != commandId && hotkeyBinding.binding.conflicts(with: trigger)
+        if let command = HotkeyBindingRegistry.command(for: commandId), command.isPresentationLocal {
+            return PresentationShortcuts.overlappingLocals(for: trigger, command: command, in: hotkeyBindings)
+        }
+        return hotkeyBindings.filter { row in
+            row.id != commandId && !row.command.isPresentationLocal && row.binding.conflicts(with: trigger)
         }
     }
+}
+
+struct DynamicHotkeyInputs: Equatable {
+    let bindings: [HotkeyBinding]
+    let workspaceNames: Set<String>
+    let shellNames: Set<String>
+    let bundleIDs: Set<String>
 }
 
 extension SettingsStore {
@@ -55,20 +66,29 @@ extension SettingsStore {
     }
 
     func withDynamicHotkeys(_ bindings: [HotkeyBinding]) -> [HotkeyBinding] {
-        HotkeyBindingRegistry.reconcilingOpenAppBindings(
-            HotkeyBindingRegistry.reconcilingShellToggleBindings(
-                HotkeyBindingRegistry.reconcilingWorkspaceNumberBindings(
-                    bindings,
-                    workspaceNames: workspaces.configuredNames() + (liveWorkspaceNamesForHotkeys?() ?? [])
-                ),
-                names: liveShellNamesForHotkeys?() ?? []
-            ),
-            bundleIDs: launcher.entries.compactMap(\.bundleIdentifier)
+        let workspaceNames = workspaces.configuredNames() + (liveWorkspaceNamesForHotkeys?() ?? [])
+        let shellNames = liveShellNamesForHotkeys?() ?? []
+        let bundleIDs = launcher.entries.compactMap(\.bundleIdentifier)
+        let inputs = DynamicHotkeyInputs(
+            bindings: bindings,
+            workspaceNames: Set(workspaceNames),
+            shellNames: Set(shellNames),
+            bundleIDs: Set(bundleIDs)
         )
+        if let lastDynamicHotkeys, lastDynamicHotkeys.inputs == inputs { return lastDynamicHotkeys.result }
+        let result = HotkeyBindingRegistry.reconcilingOpenAppBindings(
+            HotkeyBindingRegistry.reconcilingShellToggleBindings(
+                HotkeyBindingRegistry.reconcilingWorkspaceNumberBindings(bindings, workspaceNames: workspaceNames),
+                names: shellNames
+            ),
+            bundleIDs: bundleIDs
+        )
+        lastDynamicHotkeys = (inputs, result)
+        return result
     }
 
-    func workspacesDidChange() {
-        reconcileDynamicHotkeys()
+    func workspacesDidChange(configuredNamesChanged: Bool) {
+        if configuredNamesChanged { reconcileDynamicHotkeys() }
         scheduleSave()
     }
 

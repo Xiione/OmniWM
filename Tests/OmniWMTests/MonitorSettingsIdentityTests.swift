@@ -248,13 +248,13 @@ final class MonitorSettingsIdentityTests: XCTestCase {
                 innerGap: 4
             )
         ]
-        let validTOML = String(decoding: try SettingsTOMLCodec.encode(export), as: UTF8.self)
-        let malformedTOML = validTOML.replacingOccurrences(of: displayUUIDA, with: "not-a-uuid")
+        let validLuau = String(decoding: try SettingsLuauDocument.initialSource(export), as: UTF8.self)
+        let malformedLuau = validLuau.replacingOccurrences(of: displayUUIDA, with: "not-a-uuid")
         let malformedOutput = Data(
             #"{"displayUUID":"not-a-uuid","displayId":2,"name":"Display"}"#.utf8
         )
 
-        XCTAssertThrowsError(try SettingsTOMLCodec.decode(Data(malformedTOML.utf8)))
+        XCTAssertThrowsError(try SettingsLuauFixture.decode(Data(malformedLuau.utf8)))
         XCTAssertThrowsError(try JSONDecoder().decode(OutputId.self, from: malformedOutput))
     }
 
@@ -421,12 +421,12 @@ final class MonitorSettingsIdentityTests: XCTestCase {
                 )
             ]
 
-            let data = try SettingsTOMLCodec.encode(export)
-            let toml = String(decoding: data, as: UTF8.self)
-            let decoded = try SettingsTOMLCodec.decode(data)
+            let data = try SettingsLuauDocument.initialSource(export)
+            let source = String(decoding: data, as: UTF8.self)
+            let decoded = try SettingsLuauFixture.decode(data)
 
-            XCTAssertEqual(toml.components(separatedBy: persistedKey).count - 1, 6)
-            XCTAssertFalse(toml.contains(absentKey))
+            XCTAssertEqual(source.components(separatedBy: persistedKey).count - 1, 6)
+            XCTAssertFalse(source.contains(absentKey))
             XCTAssertEqual(decoded.routing.arrangements.first?.monitors.first?.monitorDisplayUUID, uuid)
             XCTAssertEqual(decoded.monitorBarSettings.first?.monitorDisplayUUID, uuid)
             XCTAssertEqual(decoded.monitorOrientationSettings.first?.monitorDisplayUUID, uuid)
@@ -524,14 +524,11 @@ final class MonitorSettingsIdentityTests: XCTestCase {
             )
         ]
 
-        let data = try SettingsTOMLCodec.encode(
-            stable,
-            preservingUnknownKeysFrom: SettingsTOMLCodec.encode(legacy)
-        )
-        let toml = String(decoding: data, as: UTF8.self)
+        let data = try SettingsLuauFixture.editing(SettingsLuauDocument.initialSource(legacy), to: stable)
+        let source = String(decoding: data, as: UTF8.self)
 
-        XCTAssertTrue(toml.contains("monitorDisplayUUID = \"\(displayUUIDA)\""))
-        XCTAssertFalse(toml.contains("monitorDisplayId ="))
+        XCTAssertTrue(source.contains("monitorDisplayUUID = \"\(displayUUIDA)\""))
+        XCTAssertFalse(source.contains("monitorDisplayId ="))
     }
 
     func testCustomRoutingSeedsOnlyWhenNoArrangementCoversConnectedSet() {
@@ -811,15 +808,12 @@ final class MonitorSettingsIdentityTests: XCTestCase {
             )
         ]
 
-        let data = try SettingsTOMLCodec.encode(
-            stable,
-            preservingUnknownKeysFrom: SettingsTOMLCodec.encode(legacy)
-        )
-        let toml = String(decoding: data, as: UTF8.self)
-        let decoded = try SettingsTOMLCodec.decode(data)
+        let data = try SettingsLuauFixture.editing(SettingsLuauDocument.initialSource(legacy), to: stable)
+        let source = String(decoding: data, as: UTF8.self)
+        let decoded = try SettingsLuauFixture.decode(data)
 
-        XCTAssertTrue(toml.contains("displayUUID = \"\(displayUUIDA)\""))
-        XCTAssertFalse(toml.contains("displayId ="))
+        XCTAssertTrue(source.contains("displayUUID = \"\(displayUUIDA)\""))
+        XCTAssertFalse(source.contains("displayId ="))
         guard case let .specificDisplay(output) = decoded.workspaceConfigurations[0].monitorAssignment else {
             return XCTFail("Expected specific display assignment")
         }
@@ -878,5 +872,72 @@ final class MonitorSettingsIdentityTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         return root
+    }
+}
+
+extension MonitorSettingsIdentityTests {
+    func testOverridePickerFollowsUUIDAcrossDisconnectRenameAndReusedDisplayID() throws {
+        let first = makeMonitor(displayId: 2, name: "Panel", displayUUID: displayUUIDA)
+        let second = makeMonitor(displayId: 3, name: "Panel", displayUUID: displayUUIDB)
+        let reused = makeMonitor(displayId: 2, name: "Panel", displayUUID: displayUUIDB)
+        let returning = makeMonitor(displayId: 8, name: "Renamed", displayUUID: displayUUIDA)
+        let saved = MonitorGapSettings(monitorName: first.name, monitorDisplayUUID: displayUUIDA, innerGap: 4)
+        let other = MonitorGapSettings(monitorName: second.name, monitorDisplayUUID: displayUUIDB, innerGap: 16)
+        let legacy = MonitorGapSettings(monitorName: "Panel", innerGap: 9)
+        let rows = [saved, other, legacy]
+        let live = MonitorOverrideTarget.choices(monitors: [first, second], layers: [rows])
+        XCTAssertEqual(live.map(\.monitor), [first, second, nil])
+        let offline = MonitorOverrideTarget.choices(monitors: [reused], layers: [rows])
+        XCTAssertEqual(offline.map(\.id), [live[1].id, live[0].id, live[2].id])
+        XCTAssertEqual(offline[1].settings(in: rows), saved)
+        XCTAssertEqual(offline[2].settings(in: rows), legacy)
+        let reconnected = MonitorOverrideTarget.choices(monitors: [reused, returning], layers: [rows])
+        let selection = try XCTUnwrap(reconnected.first { $0.id == offline[1].id })
+        XCTAssertEqual(selection.monitor, returning)
+        XCTAssertEqual(selection.settings(in: rows), saved)
+        var remaining = rows
+        offline[2].store(nil, in: &remaining)
+        XCTAssertEqual(remaining, [saved, other])
+    }
+
+    func testAmbiguousClaimsRemainIndividuallyRemovable() throws {
+        let first = MonitorGapSettings(monitorName: "Panel", monitorDisplayUUID: displayUUIDA, innerGap: 4)
+        let second = MonitorGapSettings(monitorName: "Panel", monitorDisplayUUID: displayUUIDA, innerGap: 16)
+        let monitor = makeMonitor(displayId: 2, name: "Panel", displayUUID: displayUUIDA)
+        var rows = [first, second]
+        let choices = MonitorOverrideTarget.choices(monitors: [monitor], layers: [rows])
+        XCTAssertEqual(choices.map(\.monitor), [Optional(monitor)] + rows.map { _ in nil })
+        XCTAssertNil(choices[0].settings(in: rows))
+        let selected = try XCTUnwrap(choices.first { $0.settings(in: rows) == first })
+        selected.store(nil, in: &rows)
+        XCTAssertEqual(rows, [second])
+        let connected = MonitorOverrideTarget.choices(monitors: [monitor], layers: [rows])
+        XCTAssertEqual(connected.map(\.monitor), [monitor])
+        XCTAssertEqual(connected.first?.settings(in: rows), second)
+    }
+
+    func testNiriAndDwindleRowsWithoutOverridesAreEmpty() {
+        var niri = MonitorNiriSettings(monitorName: "Panel", monitorDisplayUUID: displayUUIDA, infiniteLoop: true)
+        var dwindle = MonitorDwindleSettings(monitorName: "Panel", monitorDisplayUUID: displayUUIDA, innerGap: 4)
+        XCTAssertTrue(niri.hasOverrides)
+        XCTAssertTrue(dwindle.hasOverrides)
+
+        niri.infiniteLoop = nil
+        dwindle.innerGap = nil
+
+        XCTAssertFalse(niri.hasOverrides)
+        XCTAssertFalse(dwindle.hasOverrides)
+    }
+
+    func testPickerUsesTheSameCaseInsensitiveLegacyMatchAsLayout() throws {
+        let monitor = makeMonitor(displayId: 2, name: "Panel", displayUUID: nil)
+        let first = MonitorGapSettings(monitorName: "PANEL", monitorDisplayId: 2, innerGap: 4)
+        let duplicate = MonitorGapSettings(monitorName: "panel", monitorDisplayId: 2, innerGap: 16)
+        let live = try XCTUnwrap(MonitorOverrideTarget.choices(monitors: [monitor], layers: [[first]]).first)
+        let offline = try XCTUnwrap(MonitorOverrideTarget.choices(monitors: [], layers: [[first]]).first)
+        XCTAssertEqual(live.id, offline.id)
+
+        let choices = MonitorOverrideTarget.choices(monitors: [monitor], layers: [[first, duplicate]])
+        XCTAssertEqual(choices.compactMap { $0.settings(in: [first, duplicate]) }, [first, duplicate])
     }
 }

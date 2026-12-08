@@ -29,7 +29,7 @@ extension WorkspaceManager {
             onHostedFamilyWorkspaceChanged?(token, destination)
         }
         if txn.plan.mutatesRuntimeState || eventRequiresRuntimeInvalidation(event) {
-            noteInvalidation(for: event)
+            noteInvalidation(for: event, plan: txn.plan)
         }
         noteAuxiliaryFocusInvalidationIfNeeded(for: event, previousFocus: previousFocus, plan: txn.plan)
         if let viewportWorkspaceId {
@@ -70,7 +70,9 @@ extension WorkspaceManager {
         ) {
             plan.restoreRefresh = restoreRefresh
         }
-        if let token, let persistedHydration = plannedPersistedHydrationMutation(for: token) {
+        if plan.lifecyclePhase != .destroyed, let token,
+           let persistedHydration = plannedPersistedHydrationMutation(for: token)
+        {
             plan = mergePersistedHydration(
                 persistedHydration,
                 into: plan,

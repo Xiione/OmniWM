@@ -121,11 +121,11 @@ final class ServiceLifecycleManager {
         controller.reconcileEnabledAndHotkeysState()
         controller.eventIntake.open(sink: controller.eventInterpreter)
         controller.layoutRefreshController.setup()
-        controller.axManager.onAppLaunched = { [weak controller] app in
+        controller.axManager.onAppLaunched = { [weak controller] app, intake in
             controller?.refreshUnavailableWorkspaceBarIconOverride(
                 bundleId: app.bundleIdentifier
             )
-            EventIntake.post(.application(.launched(pid: app.processIdentifier)))
+            EventIntake.post(intake)
         }
         controller.axManager.installWorkspaceObservers()
         let runningApplications = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
@@ -250,6 +250,8 @@ final class ServiceLifecycleManager {
 
     func handleActiveSpaceDidChange() {
         guard let controller else { return }
+        controller.workspaceManager.borderBoundsObservation.invalidate()
+        controller.axEventHandler.frameObservations.parkedWindowGeometryRevision &+= 1
         topologyInventory.schedule(
             reason: .activeSpaceChanged,
             baseline: controller.workspaceManager.spaceTopology
@@ -263,6 +265,7 @@ final class ServiceLifecycleManager {
 
     func stopServices(retainingAXWorkers: Bool) {
         guard let controller else { return }
+        controller.deferredNativeFullscreenFocus = nil
         controller.reconcileEnabledAndHotkeysState()
         if !retainingAXWorkers, let request = controller.intentLedger.activeManagedRequest,
            case .awaitingSameAppActivation = request.phase

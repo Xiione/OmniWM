@@ -48,9 +48,14 @@ enum TrackpadGestureIntent {
     private static let overviewSwipeTriggerUnits: CGFloat = 24.0
     static let overviewTravelUnits = 300.0
 
-    static func overviewTriggered(action: OverviewGestureAction, translation: CGPoint) -> Bool {
+    static func overviewTriggered(
+        action: OverviewGestureAction,
+        translation: CGPoint,
+        surfaceAspectRatio: CGFloat = 1
+    ) -> Bool {
         let displacement = translation.y * action.direction
-        return displacement >= overviewSwipeTriggerUnits && displacement > abs(translation.x)
+        return displacement >= overviewSwipeTriggerUnits
+            && displacement * surfaceAspectRatio > abs(translation.x)
     }
 
     static func overviewProgress(units: Double) -> Double {
@@ -160,6 +165,23 @@ enum TrackpadGestureIntent {
             || (config.workspaceSwipeEnabled && fingerCount == config.workspaceSwipeFingerCount)
     }
 
+    static func allowsRearm(
+        _ config: Config,
+        from fingerCount: Int,
+        overviewAction: OverviewGestureAction?,
+        to landedFingerCount: Int
+    ) -> Bool {
+        guard landedFingerCount > fingerCount,
+              allowsGestureStart(config, fingerCount: landedFingerCount)
+        else { return false }
+        switch overviewAction {
+        case nil: return true
+        case .open: return windowGestureMode(config, fingerCount: landedFingerCount) == nil
+        case .close,
+             .resume: return false
+        }
+    }
+
     static func hasCandidateMode(
         _ config: Config,
         fingerCount: Int,
@@ -214,14 +236,16 @@ enum TrackpadGestureIntent {
     static func directionMayStillResolve(
         _ config: Config,
         fingerCount: Int,
-        cumulativeTranslation: CGVector
+        cumulativeTranslation: CGVector,
+        surfaceAspectRatio: CGFloat = 1
     ) -> Bool {
         guard fingerCount != appScrollFingerCount else { return false }
         let horizontal = abs(cumulativeTranslation.dx)
         let vertical = abs(cumulativeTranslation.dy)
         let travelSquared = horizontal * horizontal + vertical * vertical
+        let physicalVertical = vertical * surfaceAspectRatio
         guard travelSquared < undecidedDirectionTravelLimit * undecidedDirectionTravelLimit,
-              min(horizontal, vertical) * undecidedDirectionAxisRatio >= max(horizontal, vertical)
+              min(horizontal, physicalVertical) * undecidedDirectionAxisRatio >= max(horizontal, physicalVertical)
         else { return false }
         return (config.workspaceSwipeEnabled && fingerCount == config.workspaceSwipeFingerCount)
             || (config.overviewAction != nil && fingerCount == config.overviewFingerCount)

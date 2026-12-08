@@ -12,6 +12,10 @@ extension MouseEventHandler {
         var rawDeltaY: CGFloat
         var previousTimestamp: TimeInterval
 
+        func translation(surfaceAspectRatio: CGFloat) -> CGVector {
+            CGVector(dx: cumulativeX, dy: cumulativeY * surfaceAspectRatio)
+        }
+
         func traceRecognition(_ mode: TrackpadGestureMode, timestamp: TimeInterval) {
             TrackpadScrollTrace.record(.recognition(
                 mode: mode, x: Double(cumulativeX), y: Double(cumulativeY),
@@ -24,6 +28,7 @@ extension MouseEventHandler {
         let location = snapshot.location
         let phase = NSEvent.Phase(rawValue: snapshot.phaseRawValue)
         let activeTouchCount = Self.activeTouchCount(in: snapshot.touches)
+        state.gestureSurfaceAspectRatio = snapshot.surfaceAspectRatio
 
         if phase == .ended || phase == .cancelled {
             retainConsumedTrackpadSession()
@@ -81,6 +86,7 @@ extension MouseEventHandler {
         requiredFingers: Int,
         snapshot: GestureEventSnapshot
     ) {
+        let wasOverviewCandidate = state.lockedGestureContext?.overviewAction != nil
         if tapInputs.gesturePhase == .committed {
             let since = state.gestureFingerCountMismatchSince ?? snapshot.timestamp
             state.gestureFingerCountMismatchSince = since
@@ -96,10 +102,15 @@ extension MouseEventHandler {
                 finalizeCommittedGestureAfterTouchRelease(timestamp: snapshot.timestamp)
                 return
             }
-        } else if tapInputs.gesturePhase == .armed, activeTouchCount > requiredFingers,
-                  state.lockedGestureContext?.overviewAction == nil,
+        } else if tapInputs.gesturePhase == .armed,
+                  activeTouchCount > requiredFingers,
                   let config = trackpadGestureConfig,
-                  TrackpadGestureIntent.windowGestureMode(config, fingerCount: activeTouchCount) != nil,
+                  TrackpadGestureIntent.allowsRearm(
+                      config,
+                      from: requiredFingers,
+                      overviewAction: state.lockedGestureContext?.overviewAction,
+                      to: activeTouchCount
+                  ),
                   let average = Self.averageGestureTouchPosition(
                       requiredFingers: activeTouchCount,
                       touches: snapshot.touches
@@ -114,9 +125,8 @@ extension MouseEventHandler {
                 timestamp: snapshot.timestamp
             )
             state.lockedGestureContext?.contactSession = snapshot.contactSession
-            return
+            guard tapInputs.gesturePhase == .idle else { return }
         }
-        let wasOverviewCandidate = state.lockedGestureContext?.overviewAction != nil
         if tapInputs.gesturePhase == .armed {
             TrackpadScrollTrace.record(.termination(
                 reason: "uncommitted-finger-count", required: requiredFingers, fingers: activeTouchCount, held: 0
@@ -172,6 +182,10 @@ extension MouseEventHandler {
         timestamp: TimeInterval
     ) {
         guard let context = resolveGestureArmContext(at: location, fingerCount: activeTouchCount) else {
+            if state.droppedGestureContext != nil {
+                state.droppedGestureContext = nil
+                return
+            }
             if let config = trackpadGestureConfig,
                TrackpadGestureIntent.windowGestureMode(config, fingerCount: activeTouchCount) != nil
             {
@@ -179,6 +193,7 @@ extension MouseEventHandler {
             }
             return
         }
+        if state.droppedGestureContext != nil { state.suppressGestureStartUntilAllTouchesLift = false }
         MouseTrace.record("gesture: armed \(activeTouchCount) fingers at \(TraceFormat.point(location))")
         controller?.noteUserAction()
         state.lockedGestureContext = context

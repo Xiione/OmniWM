@@ -2,8 +2,11 @@
 // Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
+import Carbon
 import Combine
 @testable import OmniWM
+import OmniWMAutomation
+import OmniWMIPC
 import XCTest
 
 @MainActor
@@ -106,6 +109,57 @@ final class CommandPaletteFocusTests: XCTestCase {
         fixture.palette.selectCurrent()
         XCTAssertTrue(fixture.palette.isExpanded)
         XCTAssertEqual(fixture.palette.selectedItemID, .window(first))
+    }
+
+    func testShowResultsOnOpenOpensEveryModeExpanded() throws {
+        let fixture = CommandPaletteFocusFixture()
+        defer { fixture.cleanup() }
+        fixture.controller.settings.commandPalette.openExpanded = true
+
+        for mode in [CommandPaletteMode.windows, .commands, .clipboard] {
+            fixture.controller.settings.commandPaletteLastMode = mode
+            _ = try fixture.show()
+            XCTAssertEqual(fixture.palette.selectedMode, mode)
+            XCTAssertTrue(fixture.palette.isExpanded, "\(mode) opened collapsed")
+            fixture.palette.toggle(wmController: fixture.controller)
+        }
+
+        fixture.controller.settings.commandPalette.unifiedSearch = true
+        _ = try fixture.show()
+        XCTAssertTrue(fixture.palette.isExpanded, "unified search opened collapsed")
+    }
+
+    func testShowResultsOnOpenKeepsAnEmptyUnifiedSearchCompact() throws {
+        let fixture = CommandPaletteFocusFixture()
+        defer { fixture.cleanup() }
+        let settings = fixture.controller.settings.commandPalette
+        settings.openExpanded = true
+        settings.unifiedSearch = true
+        XCTAssertTrue(settings.searchedModes.contains(.windows))
+        settings.searchedModes.removeAll { $0 == .windows }
+
+        _ = try fixture.show()
+
+        XCTAssertTrue(fixture.palette.isUnifiedSearch)
+        XCTAssertFalse(fixture.palette.isExpanded, "an empty unified search without windows opened blank")
+    }
+
+    func testDefaultOpenExpandsOnlyLauncherModes() throws {
+        let fixture = CommandPaletteFocusFixture()
+        defer { fixture.cleanup() }
+        XCTAssertFalse(fixture.controller.settings.commandPalette.openExpanded)
+
+        for mode in CommandPaletteMode.allCases where mode != .menu {
+            fixture.controller.settings.commandPaletteLastMode = mode
+            _ = try fixture.show()
+            XCTAssertEqual(fixture.palette.selectedMode, mode)
+            XCTAssertEqual(fixture.palette.isExpanded, mode == .applications || mode == .files, "\(mode)")
+            fixture.palette.toggle(wmController: fixture.controller)
+        }
+
+        fixture.controller.settings.commandPalette.unifiedSearch = true
+        _ = try fixture.show()
+        XCTAssertFalse(fixture.palette.isExpanded, "unified search opened expanded")
     }
 
     func testTypingExpandsCompactPaletteAndKeepsSearchEditable() async throws {
@@ -267,6 +321,15 @@ final class CommandPaletteFocusTests: XCTestCase {
         try sendKey(keyCode: 126, characters: "\u{F700}", to: panel)
         XCTAssertEqual(fixture.palette.selectedItemID, .clipboard(first.id))
 
+        for (action, expected) in [(PaletteShortcut.nextResult, last), (.previousResult, first)] {
+            let chord = try CommandPaletteTestShortcuts.chord(action)
+            try sendKey(
+                keyCode: UInt16(chord.keyCode), characters: "",
+                modifiers: CommandPaletteTestShortcuts.modifiers(chord), to: panel
+            )
+            XCTAssertEqual(fixture.palette.selectedItemID, .clipboard(expected.id))
+        }
+
         try fixture.insertText("typed")
         XCTAssertEqual(fixture.palette.searchText, "typed")
     }
@@ -284,6 +347,11 @@ final class CommandPaletteFocusTests: XCTestCase {
         let editor = try XCTUnwrap(panel.firstResponder as? NSTextView)
         let selection = fixture.palette.selectedItemID
 
+        let action = try XCTUnwrap(ActionCatalog.spec(for: .paletteShortcut(.nextResult)))
+        let chord = KeyBinding(keyCode: UInt32(kVK_ANSI_F), modifiers: action.defaultBinding.modifiers)
+        fixture.controller.settings.updateTrigger(for: action.id, newTrigger: .chord(chord))
+        fixture.palette.refreshPaletteShortcutsIfVisible()
+
         editor.setMarkedText(
             "候",
             selectedRange: NSRange(location: 1, length: 0),
@@ -291,6 +359,12 @@ final class CommandPaletteFocusTests: XCTestCase {
         )
         XCTAssertTrue(editor.hasMarkedText())
         try sendKey(keyCode: 125, characters: "\u{F701}", to: panel)
+        XCTAssertEqual(fixture.palette.selectedItemID, selection)
+        XCTAssertTrue(editor.hasMarkedText())
+        try sendKey(
+            keyCode: UInt16(chord.keyCode), characters: "f",
+            modifiers: CommandPaletteTestShortcuts.modifiers(chord), to: panel
+        )
         XCTAssertEqual(fixture.palette.selectedItemID, selection)
 
         editor.setMarkedText(
@@ -487,6 +561,46 @@ final class CommandPaletteFocusTests: XCTestCase {
 
         XCTAssertEqual(dispatched, [.openMenuAnywhere])
         XCTAssertFalse(fixture.palette.isVisible)
+    }
+
+    func testOpeningSettingsOrWelcomeRunsWithoutRestoringTheCapturedApp() throws {
+        let app = NSRunningApplication.current
+        var dispatched: [HotkeyCommand] = []
+        var failures: [String] = []
+        var restoreAttempts: [pid_t] = []
+        let fixture = CommandPaletteFocusFixture { environment in
+            environment.ownProcessIdentifier = { app.processIdentifier &+ 1 }
+            environment.frontmostApplication = { app }
+            environment.runningApplication = { $0 == app.processIdentifier ? app : nil }
+            environment.restoreCommandFocus = {
+                restoreAttempts.append($0.app.processIdentifier)
+                return false
+            }
+            environment.presentCommandFailure = { failures.append($0) }
+            environment.performCommand = { _, command in
+                dispatched.append(command)
+                return .executed
+            }
+        }
+        defer { fixture.cleanup() }
+        for (id, expected) in [
+            ("openMenuAnywhere", [HotkeyCommand]()), ("openSettings", [.openSettings]), ("openWelcome", [.openWelcome])
+        ] {
+            dispatched.removeAll()
+            failures.removeAll()
+            restoreAttempts.removeAll()
+            _ = try fixture.show()
+            XCTAssertEqual(
+                fixture.palette.focusSession.restoreFocusTarget?.app.processIdentifier,
+                app.processIdentifier
+            )
+            fixture.palette.selectMode(.commands)
+            fixture.palette.selectedItemID = .command(id)
+            fixture.palette.selectCurrent()
+            XCTAssertEqual(dispatched, expected, id)
+            XCTAssertEqual(failures.isEmpty, !expected.isEmpty, id)
+            XCTAssertEqual(restoreAttempts, expected.isEmpty ? [app.processIdentifier] : [], id)
+        }
     }
 
     func testCommandForInactiveLayoutCannotBeSelected() throws {
@@ -713,6 +827,69 @@ final class CommandPaletteFocusTests: XCTestCase {
         executor.perform(.command(fixture.controller, .windowState(.close), nil))
 
         XCTAssertEqual(presentedMessages, ["The command could not be completed."])
+    }
+
+    func testUnreachableWorkspaceCommandsOnOneMonitorStaySilent() throws {
+        let fixture = CommandPaletteFocusFixture()
+        defer { fixture.cleanup() }
+        let controller = fixture.controller
+        let manager = controller.workspaceManager
+        let monitor = try XCTUnwrap(manager.monitors.first)
+        manager.applyMonitorConfigurationChange([monitor])
+        manager.applySettings()
+        let workspace = try XCTUnwrap(manager.activeWorkspaceOrFirst(on: monitor.id))
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let windowID = Int(pid)
+        let window = manager.addWindow(
+            AXWindowRef(element: AXUIElementCreateApplication(pid), windowId: windowID),
+            pid: pid, windowId: windowID, to: workspace.id
+        )
+        XCTAssertTrue(manager.setManagedFocus(window, in: workspace.id))
+        let names = controller.settings.workspaces.configurations.map(\.name)
+        let unused = try XCTUnwrap(Int(WorkspaceIDPolicy.lowestUnusedRawID(in: names)))
+        let missingSlot = names.count + 1
+        var failures: [String] = []
+        var results: [ExternalCommandResult] = []
+        var environment = CommandPaletteEnvironment()
+        environment.presentCommandFailure = { failures.append($0) }
+        environment.performCommand = { controller, command in
+            let result = controller.commandHandler.performCommand(command)
+            results.append(result)
+            return result
+        }
+        let executor = CommandPaletteActionExecutor(
+            environment: environment, focusSession: CommandPaletteFocusSession(environment: environment)
+        )
+        let commands: [HotkeyCommand] = [
+            .workspace(.moveToMonitor(.right)), .workspace(.switchTo(unused - 1)), .workspace(.switchSlot(missingSlot))
+        ]
+        for command in commands { executor.perform(.command(controller, command, nil)) }
+        XCTAssertEqual(results, commands.map { _ in .notFound })
+        XCTAssertTrue(failures.isEmpty)
+        controller.isEnabled = false
+        executor.perform(.command(controller, commands[0], nil))
+        XCTAssertEqual(results.last, .ignoredDisabled)
+        XCTAssertEqual(failures, ["This feature is disabled."])
+    }
+
+    func testFailedWorkspaceSlotMoveIsSilentButAttachedWindowIsReported() {
+        let fixture = CommandPaletteFocusFixture()
+        defer { fixture.cleanup() }
+        var result = ExternalCommandResult.workspaceStateConflict
+        var failures: [String] = []
+        var environment = CommandPaletteEnvironment()
+        environment.presentCommandFailure = { failures.append($0) }
+        environment.performCommand = { _, _ in result }
+        let executor = CommandPaletteActionExecutor(
+            environment: environment, focusSession: CommandPaletteFocusSession(environment: environment)
+        )
+        let firstSlot = 1
+        let command = HotkeyCommand.workspace(.moveToSlot(firstSlot))
+        executor.perform(.command(fixture.controller, command, nil))
+        XCTAssertTrue(failures.isEmpty)
+        result = .attachedWindow
+        executor.perform(.command(fixture.controller, command, nil))
+        XCTAssertEqual(failures, ["Attached windows stay floating and follow their parent."])
     }
 
     func testCommandNoChangeDoesNotPresentFailure() {
@@ -1373,11 +1550,16 @@ final class CommandPaletteFocusTests: XCTestCase {
         observation.cancel()
     }
 
-    private func sendKey(keyCode: UInt16, characters: String, to panel: NSPanel) throws {
+    private func sendKey(
+        keyCode: UInt16,
+        characters: String,
+        modifiers: NSEvent.ModifierFlags = [],
+        to panel: NSPanel
+    ) throws {
         let event = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
-            modifierFlags: [],
+            modifierFlags: modifiers,
             timestamp: 0,
             windowNumber: panel.windowNumber,
             context: nil,
@@ -1425,6 +1607,9 @@ final class CommandPaletteFocusFixture {
             )
         )
         var environment = CommandPaletteEnvironment()
+        environment.presentationShortcuts = { controller in
+            PresentationShortcuts(bindings: controller.settings.hotkeyBindings)
+        }
         environment.frontmostApplication = { nil }
         environment.runningApplication = { _ in nil }
         environment.isClipboardHistoryEnabled = { _ in true }
@@ -1525,5 +1710,29 @@ extension XCTestCase {
             onPopoutChange: {},
             onTitleDemandChange: { _ in }
         )
+    }
+}
+
+@MainActor
+enum CommandPaletteTestShortcuts {
+    static func chord(_ action: PaletteShortcut) throws -> KeyBinding {
+        try XCTUnwrap(ActionCatalog.spec(for: .paletteShortcut(action))?.defaultBinding)
+    }
+
+    static func modifiers(_ chord: KeyBinding) -> NSEvent.ModifierFlags {
+        NSEvent.ModifierFlags(rawValue: UInt(ModifierFlagMask.independentFlags(carbon: chord.modifiers)))
+    }
+
+    static func event(_ action: PaletteShortcut, characters: String = "") throws -> NSEvent {
+        try event(chord(action), characters: characters)
+    }
+
+    static func event(_ chord: KeyBinding, characters: String = "") throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers(chord),
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
+            keyCode: UInt16(chord.keyCode)
+        ))
     }
 }

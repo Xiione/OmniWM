@@ -43,6 +43,7 @@ final class BorderWindow {
 
     private var wid: UInt32 = 0
     private var layerPanel: BorderLayerPanel?
+    private var didInstallWorkspaceFade = false
     private var config: BorderConfig
     private let operations: Operations
 
@@ -99,6 +100,7 @@ final class BorderWindow {
 
     func destroy() {
         invalidateDeferredLevel(target: nil)
+        didInstallWorkspaceFade = false
         if wid != 0 {
             layerPanel?.close()
             layerPanel = nil
@@ -126,7 +128,8 @@ final class BorderWindow {
         cornerRadii: WindowCornerRadii? = nil,
         cornerContour: WindowCornerContour? = nil,
         forceOrdering: Bool = false,
-        ordersAboveTarget: Bool = false
+        ordersAboveTarget: Bool = false,
+        fadeInDuration: TimeInterval? = nil
     ) -> Bool {
         BorderOpMetricsRecorder.shared.noteUpdate()
         needsWindowLevelRetry = false
@@ -142,6 +145,7 @@ final class BorderWindow {
         let presentationChanged = appliedPresentation?.windowId != presentation?.windowId
         let targetChanged = appliedTargetToken != targetToken || presentationChanged
         if targetChanged {
+            cancelWorkspaceFade()
             pendingTargetLevelRetryToken = nil
             invalidateDeferredLevel(target: presentation == nil ? targetToken : nil)
         }
@@ -153,8 +157,8 @@ final class BorderWindow {
             createWindow(scale: scale)
             guard wid != 0 else { return false }
         }
-
         updateLayerGeometry(localGeometry, scale: scale, cornerRadii: resolvedCornerRadii, cornerContour: cornerContour)
+        if let fadeInDuration { fadeInAfterWorkspaceSwitch(duration: fadeInDuration) }
 
         let retryingTargetLevel = pendingTargetLevelRetryToken == targetToken
         let orderingChanged = forceOrdering || createdWindow || !isVisible
@@ -233,6 +237,11 @@ final class BorderWindow {
               let targetWid = UInt32(exactly: targetToken.windowId),
               targetWid != 0
         else { return }
+        if didInstallWorkspaceFade,
+           appliedTargetToken != targetToken || appliedPresentation?.windowId != presentation?.windowId
+        {
+            cancelWorkspaceFade()
+        }
         appliedPresentation = presentation
         appliedOrdersAboveTarget = ordersAboveTarget
         let retryingTargetLevel = pendingTargetLevelRetryToken == targetToken
@@ -255,6 +264,7 @@ final class BorderWindow {
     func hide() {
         invalidateDeferredLevel(target: nil)
         guard wid != 0 else { return }
+        cancelWorkspaceFade()
         BorderOpMetricsRecorder.shared.noteHide()
         operations.orderWindow(wid, 0, .out)
         orderedAboveWindowId = nil
@@ -263,6 +273,18 @@ final class BorderWindow {
         lastOrderedTargetToken = nil
         pendingTargetLevelRetryToken = nil
         needsWindowLevelRetry = false
+    }
+
+    func fadeInAfterWorkspaceSwitch(duration: TimeInterval) {
+        guard let layerPanel else { return }
+        didInstallWorkspaceFade = true
+        layerPanel.fadeInAfterWorkspaceSwitch(duration: duration)
+    }
+
+    func cancelWorkspaceFade() {
+        guard didInstallWorkspaceFade else { return }
+        didInstallWorkspaceFade = false
+        layerPanel?.cancelWorkspaceFade()
     }
 
     func updateConfig(_ newConfig: BorderConfig) {

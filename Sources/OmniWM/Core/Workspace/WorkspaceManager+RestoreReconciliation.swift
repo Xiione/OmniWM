@@ -6,6 +6,24 @@ import Foundation
 import QuartzCore
 
 extension WorkspaceManager {
+    func persistedHydrationMutation(from hydrationPlan: PersistedRestorePlanner.Plan) -> PersistedHydrationMutation {
+        PersistedHydrationMutation(
+            workspaceId: hydrationPlan.workspaceId,
+            monitorId: hydrationPlan.preferredMonitorId ?? effectiveMonitor(for: hydrationPlan.workspaceId)?.id,
+            targetMode: hydrationPlan.targetMode,
+            floatingFrame: hydrationPlan.floatingFrame,
+            niriPlacement: hydrationPlan.niriPlacement,
+            detachedNiriContainerSizingState: hydrationPlan.detachedNiriContainerSizingState
+                ?? hydrationPlan.niriPlacement?.column.containerSizingState,
+            dwindlePlacement: hydrationPlan.dwindlePlacement,
+            consumedKey: hydrationPlan.consumedKey,
+            consumedEntry: hydrationPlan.consumedEntry,
+            claimSource: hydrationPlan.claimSource,
+            reservesEntryForItsTitle: hydrationPlan.reservesEntryForItsTitle,
+            isTitleClaim: hydrationPlan.isTitleClaim
+        )
+    }
+
     func applyRestoreRefresh(_ plan: RestoreRefreshPlan) {
         if plan.refreshRestoreIntents {
             refreshRestoreIntentsForAllEntries()
@@ -50,5 +68,15 @@ extension WorkspaceManager {
         if transition.refreshRestoreIntents {
             refreshRestoreIntentsForAllEntries()
         }
+    }
+}
+
+extension RestoreIntent {
+    mutating func apply(_ hydration: PersistedHydrationMutation) {
+        niriPlacement = hydration.niriPlacement
+        detachedNiriContainerSizingState = hydration.detachedNiriContainerSizingState
+        detachedNiriSizingIsSavedWidth = hydration.detachedNiriContainerSizingState != nil
+        dwindlePlacement = hydration.dwindlePlacement
+        savedDwindlePath = hydration.dwindlePlacement.map { SavedDwindlePath($0.steps) }
     }
 }

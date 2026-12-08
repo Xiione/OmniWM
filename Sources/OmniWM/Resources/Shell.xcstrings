@@ -17397,6 +17397,12 @@
         }
       }
     },
+    "Key Mode" : {
+
+    },
+    "Key mode: its keys run their commands until you press Escape." : {
+
+    },
     "Window Mode" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18329,6 +18335,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "紧凑工作空间组"
+          }
+        }
+      }
+    },
+    "Show Niri column groups" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Niri column groups"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示 Niri 列分组"
           }
         }
       }

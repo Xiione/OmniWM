@@ -66,6 +66,13 @@ struct MonitorNiriSettings: MonitorSettingsType {
     var overscrollVisibleStripPercent: Int?
     var edgePeekPercent: Double?
 
+    var hasOverrides: Bool {
+        var identity = Self(id: id, monitorName: monitorName)
+        identity.monitorDisplayUUID = monitorDisplayUUID
+        identity.monitorDisplayId = monitorDisplayId
+        return self != identity
+    }
+
     init(
         id: UUID = UUID(),
         monitorName: String,
@@ -174,4 +181,10 @@ struct ResolvedNiriSettings: Equatable {
     var edgePeekShare: CGFloat?
     var fitsVisibleContainerCount = true
     var opensNewWindowsAtAppWidth = false
+}
+
+extension NiriContainerPrimarySpanOverride: SettingsWireVariants {
+    static var settingsWireVariants: [SettingsWireVariant] {
+        [.named("auto"), .named("app"), .sample(.number(1))]
+    }
 }

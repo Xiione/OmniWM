@@ -8,13 +8,16 @@ import Foundation
 struct WorldView {
     private let controller: WMController
     private let liveBoundsProvider: ((Int) -> CGRect?)?
+    private let frameRegistrationsAvailableForTesting: Bool?
 
     init(
         controller: WMController,
-        liveBoundsProvider: ((Int) -> CGRect?)? = nil
+        liveBoundsProvider: ((Int) -> CGRect?)? = nil,
+        frameRegistrationsAvailableForTesting: Bool? = nil
     ) {
         self.controller = controller
         self.liveBoundsProvider = liveBoundsProvider
+        self.frameRegistrationsAvailableForTesting = frameRegistrationsAvailableForTesting
     }
 
     var hasStartedServices: Bool {
@@ -50,7 +53,7 @@ struct WorldView {
     }
 
     var spaceTopology: SpaceTopology {
-        controller.workspaceManager.spaceTopology
+        _read { yield controller.workspaceManager.spaceTopology }
     }
 
     var borderConfig: BorderConfig {
@@ -78,8 +81,25 @@ struct WorldView {
         controller.isManagedWindowDisplayable(entry)
     }
 
-    func hasPendingWindowClose(for entry: WindowState) -> Bool {
-        controller.axEventHandler.hasPendingWindowClose(entry.token, workspaceId: entry.workspaceId)
+    @MainActor
+    struct BorderLifecycle {
+        fileprivate let handler: AXEventHandler
+
+        func isSubscribed(_ windowId: UInt32) -> Bool {
+            handler.lastSuccessfulWindowSubscriptionIds.contains(windowId)
+        }
+
+        func hasPendingClose(for entry: borrowing WindowState) -> Bool {
+            handler.hasPendingWindowClose(entry.token, workspaceId: entry.workspaceId)
+        }
+
+        func isSuppressedByOrderOut(for entry: borrowing WindowState) -> Bool {
+            handler.isBorderSuppressedByOrderOut(for: entry.token, admission: entry.admission)
+        }
+    }
+
+    var borderLifecycle: BorderLifecycle {
+        BorderLifecycle(handler: controller.axEventHandler)
     }
 
     func isWorkspaceVisible(_ workspaceId: WorkspaceDescriptor.ID) -> Bool {
@@ -99,13 +119,14 @@ struct WorldView {
     func barSurfaces() -> [DesiredBarSurface] {
         guard controller.hasWorkspaceBarDataConsumers else { return [] }
         let settings = controller.settings
+        let layoutWindowTargets = controller.barWindowLayoutDemanded
         var bars: [DesiredBarSurface] = []
         for monitor in controller.workspaceManager.monitors {
             let resolved = settings.workspaceBar.resolved(for: monitor)
             let geometry = WorkspaceBarGeometry.resolve(monitor: monitor, resolved: resolved, isVisible: true)
             let projection = controller.workspaceBarProjection(
                 for: monitor,
-                projection: resolved.projectionOptions
+                projection: resolved.projectionOptions(layoutWindowTargets: layoutWindowTargets)
             )
             bars.append(
                 DesiredBarSurface(
@@ -131,28 +152,62 @@ struct WorldView {
         return bars
     }
 
-    func niriColumnSummaries() -> [WorkspaceDescriptor.ID: NiriColumnSummary] {
-        guard controller.hasWindowOrLayoutEventSubscribers else { return [:] }
+    var publishesNiriColumnsToIPC: Bool {
+        controller.hasWindowOrLayoutEventSubscribers
+    }
+
+    var observesScriptLayout: Bool {
+        controller.scriptLayoutObserver != nil
+    }
+
+    func niriColumnSummaries(
+        usesLiveBackingScale: Bool = false
+    ) -> [WorkspaceDescriptor.ID: NiriColumnSummary] {
         var summaries: [WorkspaceDescriptor.ID: NiriColumnSummary] = [:]
         for workspace in controller.workspaceManager.workspaces {
-            summaries[workspace.id] = controller.niriLayoutHandler.columnSummary(for: workspace.id)
+            summaries[workspace.id] = controller.niriLayoutHandler.columnSummary(
+                for: workspace.id, usesLiveBackingScale: usesLiveBackingScale
+            )
         }
         return summaries
     }
 
     func parkingEdgeMasks() -> [DesiredParkingEdgeMask] {
+        guard !controller.settings.focus.parkingEdgeMasksEnabledUntracked else { return navigableParkingEdgeMasks() }
+        guard controller.settings.focus.edgeNavigationEnabledUntracked else { return [] }
+        var masks = navigableParkingEdgeMasks()
+        var kept = 0
+        for index in masks.indices where masks[index].navigation != nil {
+            masks.swapAt(kept, index)
+            masks[kept].drawsMask = false
+            kept += 1
+        }
+        masks.removeSubrange(kept...)
+        return masks
+    }
+
+    private func navigableParkingEdgeMasks() -> [DesiredParkingEdgeMask] {
         var masks = SurfaceDerivation.deriveParkingEdgeMasks(monitors: monitors, spaceTopology: spaceTopology)
         guard controller.isEnabled, !controller.isOverviewOpen(),
               !controller.mouseEventHandler.isInputSuppressed,
               let engine = controller.niriEngine
         else { return masks }
 
+        let navigationEnabled = controller.settings.focus.edgeNavigationEnabledUntracked
         for monitor in monitors {
             guard masks.contains(where: { $0.key.monitorId == monitor.id }),
                   let workspace = controller.workspaceManager.activeWorkspaceOrFirst(on: monitor.id),
                   controller.workspaceManager.activeLayoutKind(for: workspace.id) == .niri,
                   !hasPendingNativeFullscreenTransition(in: workspace.id)
             else { continue }
+            if !navigationEnabled {
+                guard engine.hasProjectedColumns(in: workspace.id),
+                      controller.settings.monitors.effectiveOrientation(for: monitor) == .vertical
+                else { continue }
+                Self.setParkingEdgeMask(.bottom, on: monitor, navigation: nil, masks: &masks)
+                Self.setParkingEdgeMask(.top, on: monitor, navigation: nil, masks: &masks)
+                continue
+            }
             let columns = engine.projectedColumns(in: workspace.id)
             guard !columns.isEmpty else { continue }
             let state = controller.workspaceManager.niriViewportState(for: workspace.id)
@@ -160,7 +215,6 @@ struct WorldView {
             let orientation = controller.settings.monitors.effectiveOrientation(for: monitor)
             let sides: [ParkingEdgeMaskKey.Side] = orientation == .horizontal ? [.left, .right] : [.bottom, .top]
             for side in sides {
-                let key = ParkingEdgeMaskKey(monitorId: monitor.id, side: side)
                 let targetIndex = activeIndex + side.step
                 let navigation: ParkingEdgeNavigation? = if columns.indices.contains(targetIndex),
                                                             let window = engine
@@ -174,78 +228,25 @@ struct WorldView {
                 } else {
                     nil
                 }
-                if let index = masks.firstIndex(where: { $0.key == key }) {
-                    masks[index].navigation = navigation
-                } else {
-                    masks.append(DesiredParkingEdgeMask(
-                        key: key, frame: side.frame(in: monitor.visibleFrame), navigation: navigation
-                    ))
-                }
+                Self.setParkingEdgeMask(side, on: monitor, navigation: navigation, masks: &masks)
             }
         }
         return masks
     }
 
-    private func islandNavigation(on monitor: Monitor) -> IslandNavigationSnapshot? {
-        let manager = controller.workspaceManager
-        guard let workspace = manager.activeWorkspaceOrFirst(on: monitor.id) else { return nil }
-        let entries = manager.barVisibleEntries(in: workspace.id, showFloatingWindows: true)
-        var remaining = Dictionary(uniqueKeysWithValues: entries.lazy.map { ($0.token, $0) })
-        var windows: [IslandNavigationSnapshot.Window] = []
-        windows.reserveCapacity(entries.count)
-        let layout = manager.activeLayoutKind(for: workspace.id)
-        if layout == .niri {
-            for (index, column) in manager.layoutTopology(for: workspace.id).columns.enumerated() {
-                for tile in column.tiles {
-                    if let entry = remaining.removeValue(forKey: tile.token) {
-                        windows.append(islandWindow(entry, column: index + 1))
-                    }
-                }
-            }
-        }
-        for entry in entries where remaining.removeValue(forKey: entry.token) != nil {
-            windows.append(islandWindow(entry, column: 0))
-        }
-        let selected = manager.selectedManagedToken
-        let remembered = manager.focusSessionSnapshot.lastFocusedByWorkspace[workspace.id]
-        let focused: WindowToken? = if let selected, windows.contains(where: { $0.token == selected }) {
-            selected
-        } else if let remembered, windows.contains(where: { $0.token == remembered }) {
-            remembered
+    private static func setParkingEdgeMask(
+        _ side: ParkingEdgeMaskKey.Side,
+        on monitor: borrowing Monitor,
+        navigation: ParkingEdgeNavigation?,
+        masks: inout [DesiredParkingEdgeMask]
+    ) {
+        let key = ParkingEdgeMaskKey(monitorId: monitor.id, side: side)
+        if let index = masks.firstIndex(where: { $0.key == key }) {
+            masks[index].navigation = navigation
         } else {
-            nil
+            let frame = side.frame(in: monitor.visibleFrame)
+            masks.append(DesiredParkingEdgeMask(key: key, frame: frame, navigation: navigation))
         }
-        return IslandNavigationSnapshot(
-            workspace: workspace.name,
-            name: controller.settings.workspaces.displayName(for: workspace.name),
-            layout: layout.rawValue,
-            focused: focused,
-            windows: windows
-        )
-    }
-
-    private func islandWindow(_ entry: WindowState, column: Int) -> IslandNavigationSnapshot.Window {
-        if let hosted = entry.target.hostedMetadata {
-            return IslandNavigationSnapshot.Window(
-                token: entry.token,
-                bundle: hosted.appId,
-                name: hosted.title,
-                title: hosted.title,
-                column: column
-            )
-        }
-        let cache = controller.appInfoCache
-        let info = cache.hasCachedInfo(for: entry.pid) ? cache.info(for: entry.pid) : nil
-        let name = info?.name ?? String(localized: "Unknown")
-        let title = AXWindowService.cachedTitle(windowId: UInt32(entry.windowId))
-            ?? entry.managedReplacementMetadata?.title
-        return IslandNavigationSnapshot.Window(
-            token: entry.token,
-            bundle: entry.managedReplacementMetadata?.bundleId ?? info?.bundleId ?? "",
-            name: name,
-            title: title ?? "",
-            column: column
-        )
     }
 
     func nativeFullscreenPlaceholders() -> [NativeFullscreenPlaceholderUpdate] {
@@ -287,11 +288,60 @@ struct WorldView {
         else { return false }
         return true
     }
+}
 
-    func borderFrame(for entry: WindowState) -> CGRect? {
+extension WorldView {
+    func borderFrame(for entry: borrowing WindowState) -> CGRect? {
         if let observed = observedWindowBounds(windowId: entry.windowId) {
             return observed
         }
+        return borderFrameFallback(for: entry)
+    }
+
+    func settledBorderFrame(
+        for entry: borrowing WindowState,
+        lifecycle: borrowing BorderLifecycle,
+        retainedBounds: inout SettledBorderBounds?
+    ) -> CGRect? {
+        let axManager = controller.axManager
+        guard case .external = entry.target,
+              frameRegistrationsAvailableForTesting ?? CGSEventObserver.shared.hasFrameNotificationRegistrations,
+              let revision = lifecycle.handler.currentWindowSubscriptionRevision,
+              !SkyLight.shared.isTransactionScopeActive,
+              !axManager.hasOutstandingFrameWrite(for: entry.token)
+        else {
+            retainedBounds = nil
+            return borderFrame(for: entry)
+        }
+        let workspaceManager = controller.workspaceManager
+        if let retainedBounds,
+           retainedBounds.token == entry.token,
+           retainedBounds.admission == entry.admission,
+           retainedBounds.subscriptionRevision == revision,
+           retainedBounds.geometry.observed == lifecycle.handler.borderBoundsObservation.revision,
+           retainedBounds.geometry.written == axManager.borderBoundsObservation.revision,
+           retainedBounds.geometry.model == workspaceManager.borderBoundsObservation.revision
+        {
+            return retainedBounds.frame
+        }
+        retainedBounds = nil
+        guard let windowId = UInt32(exactly: entry.windowId), lifecycle.isSubscribed(windowId) else {
+            return borderFrame(for: entry)
+        }
+        let geometry = BorderBoundsRevisions(
+            watching: entry.token, events: lifecycle.handler, writes: axManager, model: workspaceManager
+        )
+        guard let observed = observedWindowBounds(windowId: entry.windowId) else {
+            return borderFrameFallback(for: entry)
+        }
+        retainedBounds = SettledBorderBounds(
+            token: entry.token, admission: entry.admission, subscriptionRevision: revision,
+            geometry: geometry, frame: observed
+        )
+        return observed
+    }
+
+    private func borderFrameFallback(for entry: borrowing WindowState) -> CGRect? {
         BorderOpMetricsRecorder.shared.noteBoundsQueryFallback()
         if let pending = controller.axManager.pendingFrameWrite(for: entry.windowId) {
             return pending
@@ -303,7 +353,7 @@ struct WorldView {
         controller.workspaceManager.animationDriver.hasMotion(in: workspaceId)
     }
 
-    func cachedBorderFrame(for entry: WindowState) -> CGRect? {
+    func cachedBorderFrame(for entry: borrowing WindowState) -> CGRect? {
         if let pending = controller.axManager.pendingFrameWrite(for: entry.windowId) {
             return pending
         }
@@ -326,6 +376,9 @@ struct WorldView {
     func observedWindowBounds(windowId: Int) -> CGRect? {
         if let liveBoundsProvider {
             return liveBoundsProvider(windowId)
+        }
+        if let testProvider = controller.borderLiveBoundsProviderForTesting {
+            return testProvider(windowId)
         }
         guard windowId > 0,
               let bounds = MainThreadAXSpanTrace.measure(.borderLiveBounds, windowId: windowId, {
@@ -360,5 +413,86 @@ extension WorldView {
                 reservedInsets: controller.workspaceBarReservedInsets(for: monitor)
             )
         }
+    }
+
+    private func islandNavigation(on monitor: Monitor) -> IslandNavigationSnapshot? {
+        let manager = controller.workspaceManager
+        guard let workspace = manager.activeWorkspaceOrFirst(on: monitor.id) else { return nil }
+        let entries = manager.barVisibleEntries(in: workspace.id, showFloatingWindows: true)
+        var remaining: [WindowToken: WindowState] = [:]
+        remaining.reserveCapacity(entries.count)
+        for entry in entries {
+            remaining[entry.token] = entry
+        }
+        var windows: [IslandNavigationSnapshot.Window] = []
+        windows.reserveCapacity(entries.count)
+        let layout = manager.activeLayoutKind(for: workspace.id)
+        if layout == .niri {
+            for (index, column) in manager.layoutTopology(for: workspace.id).columns.enumerated() {
+                for tile in column.tiles {
+                    if let entry = remaining.removeValue(forKey: tile.token) {
+                        windows.append(islandWindow(entry, column: index + 1))
+                    }
+                }
+            }
+        }
+        for entry in entries where remaining.removeValue(forKey: entry.token) != nil {
+            windows.append(islandWindow(entry, column: 0))
+        }
+        let focused = islandFocus(
+            in: windows,
+            selected: manager.selectedManagedToken,
+            remembered: manager.focusSessionSnapshot.lastFocusedByWorkspace[workspace.id]
+        )
+        let dwindle = layout == .dwindle ? manager.dwindleEngine?.existingState(for: workspace.id) : nil
+        let split: DwindleOrientation? = if let dwindle, let focused {
+            dwindle.leafByToken[focused]?.parent?.splitOrientation
+        } else {
+            nil
+        }
+        return IslandNavigationSnapshot(
+            workspace: workspace.name,
+            name: controller.settings.workspaces.displayName(for: workspace.name),
+            layout: layout.rawValue,
+            focused: focused,
+            windows: windows,
+            dwindleSplit: split,
+            dwindlePreselect: dwindle?.preselection
+        )
+    }
+
+    private func islandFocus(
+        in windows: [IslandNavigationSnapshot.Window], selected: WindowToken?, remembered: WindowToken?
+    ) -> WindowToken? {
+        var focused: WindowToken?
+        for window in windows {
+            if window.token == selected { return selected }
+            if window.token == remembered { focused = remembered }
+        }
+        return focused
+    }
+
+    private func islandWindow(_ entry: WindowState, column: Int) -> IslandNavigationSnapshot.Window {
+        if let hosted = entry.target.hostedMetadata {
+            return IslandNavigationSnapshot.Window(
+                token: entry.token,
+                bundle: hosted.appId,
+                name: hosted.title,
+                title: hosted.title,
+                column: column
+            )
+        }
+        let cache = controller.appInfoCache
+        let info = cache.hasCachedInfo(for: entry.pid) ? cache.info(for: entry.pid) : nil
+        let name = info?.name ?? String(localized: "Unknown")
+        let title = AXWindowService.cachedTitle(windowId: UInt32(entry.windowId))
+            ?? entry.managedReplacementMetadata?.title
+        return IslandNavigationSnapshot.Window(
+            token: entry.token,
+            bundle: entry.managedReplacementMetadata?.bundleId ?? info?.bundleId ?? "",
+            name: name,
+            title: title ?? "",
+            column: column
+        )
     }
 }

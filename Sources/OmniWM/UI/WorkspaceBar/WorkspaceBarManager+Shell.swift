@@ -147,10 +147,23 @@ extension WorkspaceBarManager {
         observeShellHost(host)
         shellHost = host
         host.onBadgesDemandChange = { [weak self] in self?.setShellBadgeDemand($0) }
+        host.onBarWindowLayoutDemandChange = { [weak self] demanded in
+            guard let controller = self?.controller else { return }
+            controller.barWindowLayoutDemanded = demanded
+            controller.surfaceReconciler.noteBordersAndBarsChanged()
+        }
+        host.onVisibleContainersDemandChange = { [weak self] demanded in
+            guard let controller = self?.controller else { return }
+            controller.visibleContainersDemanded = demanded
+            controller.surfaceReconciler.noteBordersAndBarsChanged()
+        }
         notificationBadges.onLabelsChange = { [weak self] in
             guard let self else { return }
             if notificationBadges.mode != .off { shellHost?.updateBars() }
             publishShellBadges()
+        }
+        host.onFlexCommand = { [weak self] name in
+            self?.controller?.enqueueWidgetFlexCommand(name) ?? .unavailable
         }
         host.setBarColors(accent: settings.workspaceBar.accentColor, foreground: settings.workspaceBar.textColor)
         host.onPaletteChange = { [weak self] theme in
@@ -300,7 +313,9 @@ extension WorkspaceBarManager {
         let showsLayout = controller.settings.statusBar.showLayout
         for bar in lastBars where keepsShellInstance(bar) {
             let resolved = settings.resolved(for: bar.monitor)
-            var style = ShellBarStyle(resolved, settings: settings, snapshot: bar.snapshot)
+            var style = ShellBarStyle(
+                resolved, settings: settings, snapshot: bar.snapshot, menuBarHidden: menuBarHiddenByShellBars
+            )
             style.dark = usesDarkPalette(resolved, on: bar.monitor)
             var data = ShellBarData(
                 monitor: bar.monitor,
@@ -313,6 +328,9 @@ extension WorkspaceBarManager {
             data.drag = ShellBarDrag(shellDrag, snapshot: bar.snapshot, sessionToken: shellSessionToken)
             if showsLayout, let workspaceId = controller.workspaceManager.visibleWorkspaceId(on: bar.monitor.id) {
                 data.layout = controller.workspaceManager.activeLayoutKind(for: workspaceId)
+            }
+            if controller.visibleContainersDemanded {
+                data.visibleContainers = controller.settings.niri.visibleContainerCountUntracked(for: bar.monitor)
             }
             let geometry = WorkspaceBarGeometry.resolve(monitor: bar.monitor, resolved: resolved, isVisible: true)
             let islands: [WorkspaceBarIslandSlice] = WorkspaceBarInstance.splits(
@@ -441,7 +459,7 @@ extension WorkspaceBarManager {
             return
         }
         let destination = shellConfiguration.shellDirectory
-            .appendingPathComponent("themes/\(ShellWallpaperPalette.themeName).toml")
+            .appendingPathComponent("themes/\(ShellWallpaperPalette.themeName).luau")
         let writer = makeWallpaperPalette(destination, config.wallpaperScheme) { [weak self] problem in
             guard let self else { return }
             if let shellHost {

@@ -246,6 +246,65 @@ extension AXEventHandler {
         cancelCreatedWindowRetry(windowId: windowId)
     }
 
+    func forgetExhaustedRetriesForVanishedWindows() {
+        guard let controller else { return }
+        var generations: [UInt32: UInt64] = [:]
+        for (windowId, state) in admissionRetryStateByWindowId
+            where state.exhausted && state.executionPhase == .waiting
+            && controller.workspaceManager.entry(forWindowId: Int(windowId)) == nil
+        {
+            generations[windowId] = state.generation
+        }
+        guard !generations.isEmpty else { return }
+        let describeWindows = windowInfoBatchProvider
+        lifecycleQueries.exhaustedRetrySweep?.cancel()
+        lifecycleQueries.exhaustedRetrySweep = Task { @MainActor [weak self] in
+            guard let described = try? await describeWindows(Set(generations.keys)), !Task.isCancelled, let self
+            else { return }
+            for (windowId, generation) in generations where described[windowId] == nil {
+                guard let state = admissionRetryStateByWindowId[windowId],
+                      state.exhausted, state.generation == generation, state.executionPhase == .waiting,
+                      !hasQueuedCreateOrDestroy(windowId: windowId), !deferredCreatedWindowIds.contains(windowId)
+                else { continue }
+                WindowAdmissionTrace.record(
+                    .init(
+                        action: .admissionDisappeared,
+                        pid: state.expectedToken?.pid,
+                        windowId: Int(windowId),
+                        reason: "exhausted_retry_window_vanished",
+                        attempt: state.attempt,
+                        retryGeneration: generation
+                    )
+                )
+                cancelCGSWindowAdmission(windowId: windowId)
+            }
+        }
+    }
+
+    static let exhaustedRetryRecheckDelay: Duration = .seconds(1)
+
+    func recheckExhaustedRetryLater(windowId: UInt32) {
+        guard admissionRetryStateByWindowId[windowId]?.exhausted == true else { return }
+        guard lifecycleQueries.exhaustedRetryRecheck == nil else {
+            lifecycleQueries.exhaustedRetryRecheckIsStale = true
+            return
+        }
+        scheduleExhaustedRetryRecheck()
+    }
+
+    private func scheduleExhaustedRetryRecheck() {
+        let sleep = lifecycleQueries.exhaustedRetryRecheckSleeper
+        lifecycleQueries.exhaustedRetryRecheck = Task { @MainActor [weak self] in
+            try? await sleep(Self.exhaustedRetryRecheckDelay)
+            guard !Task.isCancelled, let self else { return }
+            lifecycleQueries.exhaustedRetryRecheck = nil
+            forgetExhaustedRetriesForVanishedWindows()
+            guard lifecycleQueries.exhaustedRetryRecheckIsStale else { return }
+            lifecycleQueries.exhaustedRetryRecheckIsStale = false
+            scheduleExhaustedRetryRecheck()
+        }
+    }
+
     func resetCreatedWindowRetryState() {
         for (windowId, state) in admissionRetryStateByWindowId {
             state.task?.cancel()
@@ -261,7 +320,7 @@ extension AXEventHandler {
         for trigger: AdmissionRetryTrigger,
         reason: String
     ) {
-        guard case let .identityRebind(oldWindow, _, _, _, _) = trigger else { return }
+        guard case let .identityRebind(oldWindow, _, _, _, _, _) = trigger else { return }
         cancelSameAppCloseProbe(
             matchingFocusedToken: oldWindow.token,
             reason: reason

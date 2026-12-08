@@ -20,7 +20,9 @@ extension ShellWidgetHost {
         joinTraceCapture()
         installAuthoringFiles()
         configProblems = []
-        config = ShellConfig.resolve(shellDirectory: shellDirectory, problems: &configProblems)
+        failedConfigHelpers = []
+        var inputs = ShellConfig.SourceFiles(versions: [:])
+        config = ShellConfig.resolve(shellDirectory: shellDirectory, problems: &configProblems, inputs: &inputs)
         onConfigChange?(config)
         refreshPalettes()
         resources.shaders.onChange = { [weak self] in
@@ -44,7 +46,7 @@ extension ShellWidgetHost {
             self?.rescan()
         }
         observeSystem()
-        rescan()
+        rescan(reusing: inputs.versions)
     }
 
     private func observeSystem() {
@@ -122,9 +124,10 @@ extension ShellWidgetHost {
         desiredIslands = []
         islandData = [:]
         widgets.removeAll()
-        publishTitleDemand(false)
+        publishHostDemands(0)
         publishToggleNames()
         bars = [:]
+        hasBarComponentPackages = false
         placedSlots = [:]
         networkApprovals = [:]
         providerApprovals = [:]
@@ -181,19 +184,31 @@ extension ShellWidgetHost {
         }
     }
 
-    func rescan(reloadConfiguration: Bool = true) {
-        guard started else { return }
-        let (found, directories) = discoverPackages()
+    func rescan(
+        reloadConfiguration: Bool = true, reusing inputs: SettingsFileVersions? = nil,
+        barSnapshot: [ShellBarKey: ShellBarData]? = nil
+    ) {
+        guard started, outbox != nil else { return }
+        let (packages, directories) = discoverPackages()
+        hasBarComponentPackages = packages.values.contains { $0.lastPathComponent == ShellComponentCatalog.sourceName }
+        let barSnapshot = packages.isEmpty ? [:] : barSnapshot ?? barData()
+        let found = if barSnapshot.isEmpty, hasBarComponentPackages {
+            packages.filter { $0.value.lastPathComponent != ShellComponentCatalog.sourceName }
+        } else {
+            packages
+        }
         syncDiscoveredPackages(found)
-        updateBars()
+        syncBars(barSnapshot)
         for (name, sourceURL) in found {
             guard let state = widgets[name] else { continue }
             place(state)
             let fingerprint = fingerprint(of: sourceURL)
             if fingerprint != state.fingerprint {
                 state.fingerprint = fingerprint
-                if name == config.island?.root, state.package != nil, state.loadingPackage == nil {
-                    syncComponents()
+                if state.isBarComponent || name == config.island?.root,
+                   state.package != nil, state.loadingPackage == nil
+                {
+                    syncComponents(of: state)
                 } else {
                     load(state)
                 }
@@ -209,7 +224,7 @@ extension ShellWidgetHost {
         }
         shadersChanged(includingAssets: false)
         refreshSlots()
-        if reloadConfiguration { reloadConfig() }
+        if reloadConfiguration, inputs?.isCurrent != true { reloadConfig() }
         refreshConfigurationCatalog()
         publishToggleNames()
     }
@@ -245,7 +260,10 @@ extension ShellWidgetHost {
     }
 
     func watchFiles() {
-        let paths = watchedPaths + resources.shaders.files + resources.images.files + configurationMetadataPaths
+        var paths = watchedPaths + resources.shaders.files + resources.images.files + configurationMetadataPaths
+        if !config.helperFiles.isEmpty || !failedConfigHelpers.isEmpty {
+            paths += ShellConfigurationInputs.helperPaths(config.helperFiles.union(failedConfigHelpers))
+        }
         observation?.sync(paths: paths, recursivePaths: paths)
     }
 
@@ -297,13 +315,13 @@ extension ShellWidgetHost {
             )) ?? []
             return [
                 directory,
-                directory.appendingPathComponent("shell.toml"),
+                directory.appendingPathComponent("shell.luau"),
                 directory.appendingPathComponent("widgets", isDirectory: true),
                 directory.appendingPathComponent("shaders", isDirectory: true),
                 directory.appendingPathComponent("fonts", isDirectory: true),
                 directory.appendingPathComponent(ShellStrings.folder, isDirectory: true),
                 themes
-            ] + files.filter { $0.pathExtension == "toml" }
+            ] + files.filter { $0.pathExtension == "luau" }
         }
     }
 
@@ -321,13 +339,10 @@ extension ShellWidgetHost {
                 }
             }
         }
-        for name in config.leading + config.center + config.trailing
-            + [config.hiddenBarWidget, config.systemStatsWidget, config.island?.root].compactMap(\.self)
-            + config.drawers.flatMap(\.widgets) where packages[name] == nil
-        {
-            packages[name] = config.widget(name) ?? ShellConfig.bundledWidget(name)
+        for name in config.widgetReferences where packages[name] == nil {
+            packages[name] = config.resolvedWidget(name)
             if packages[name] == nil, reportedMissing.insert(name).inserted {
-                Log.shell.error("shell.toml names a widget \(name) that is not in any widgets folder")
+                Log.shell.error("shell.luau names a widget \(name) that is not in any widgets folder")
             }
         }
         for (name, trip) in trips {

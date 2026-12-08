@@ -32,7 +32,10 @@ extension ShellBarDrag {
 
 extension ShellBarStyle {
     @MainActor
-    init(_ resolved: ResolvedBarSettings, settings: WorkspaceBarSettings, snapshot: WorkspaceBarSnapshot) {
+    init(
+        _ resolved: ResolvedBarSettings, settings: WorkspaceBarSettings, snapshot: WorkspaceBarSnapshot,
+        menuBarHidden: Bool
+    ) {
         let hex = { (color: SettingsColor?) -> String? in
             color.map { color in
                 String(
@@ -70,7 +73,7 @@ extension ShellBarStyle {
             keyboardMode: snapshot.keyboardMode.rawValue,
             previews: settings.resolvedHoverPreviewsEnabled,
             hideInFullscreen: settings.resolvedHideInNativeFullscreen,
-            hidesMenuBar: WorkspaceBarManager.coversAppMenus(resolved)
+            hidesMenuBar: WorkspaceBarManager.coversAppMenus(resolved, menuBarHidden: menuBarHidden)
         )
     }
 }
@@ -86,6 +89,7 @@ extension ShellBarData {
         icons: inout [String: NSImage]
     ) {
         let projection = snapshot.projection
+        layoutWindowTargets = projection.layoutWindowTargets
         self.monitor = monitor.name
         self.monitorId = IPCDisplayRef.identifier(monitor.id)
         self.badges = badges.mode.rawValue
@@ -142,7 +146,8 @@ extension ShellBarData {
             count: window.windowCount,
             hidden: window.hiddenWindowCount,
             badge: badges.label(for: window.bundleId) ?? "",
-            windows: windows
+            windows: windows,
+            column: window.column
         )
     }
 

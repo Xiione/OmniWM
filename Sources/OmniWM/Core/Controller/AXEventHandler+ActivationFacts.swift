@@ -103,6 +103,14 @@ extension AXEventHandler {
         let source = facts.source
         let origin = facts.origin
         let appFullscreen = observation.focusedWindow.isFullscreen
+        if source == .focusedWindowChanged, origin == .external, !appFullscreen,
+           controller.deferredNativeFullscreenFocus != nil,
+           !observation.focusedWindow.isSystemModalSurface,
+           !hasRecentMouseFocusIntent(for: entry.token),
+           controller.deferFullscreenDepartureEcho(entry.token)
+        {
+            return
+        }
         guard let entry = restoredEntryForActivation(entry, observation: observation, controller: controller)
         else { return }
         let wsId = entry.workspaceId
@@ -128,7 +136,8 @@ extension AXEventHandler {
             source: source,
             confirmRequest: true,
             origin: origin,
-            callbackGeneration: facts.callbackGeneration
+            callbackGeneration: facts.callbackGeneration,
+            observationGeneration: facts.observationGeneration
         )
     }
 

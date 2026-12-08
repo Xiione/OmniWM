@@ -955,6 +955,25 @@ final class WindowRuleEngineTests: XCTestCase {
         }
     }
 
+    func testAutomatorWorkflowRunnerModalDialogStaysUnderNativeFocusControl() {
+        let token = WindowToken(pid: 84_095, windowId: 84_096)
+        let decision = evaluate(
+            WindowRuleEngine(),
+            transientFacts(
+                bundleId: "com.apple.automator.xpc.runner",
+                windowServer: transientWindowServerInfo(token: token, parentId: 0),
+                subrole: kAXDialogSubrole as String,
+                hasCloseButton: true,
+                isModal: true
+            ),
+            token: token
+        )
+
+        XCTAssertEqual(decision.disposition, .unmanaged)
+        XCTAssertEqual(decision.source, .builtInRule(WindowRuleEngine.externalSurfaceRuleName))
+        XCTAssertNil(decision.trackedMode)
+    }
+
     func testFinderQuickLookRemainsExplicitFloatingWindow() {
         let engine = WindowRuleEngine()
         let quickLookToken = WindowToken(pid: 84_064, windowId: 84_065)

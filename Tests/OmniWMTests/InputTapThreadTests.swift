@@ -341,6 +341,30 @@ final class InputTapThreadTests: XCTestCase {
     }
 
     @MainActor
+    func testChangingMouseHotkeysRefreshesTheTapFilter() throws {
+        let controller = makeController()
+        let handler = controller.mouseEventHandler
+        handler.syncTapFilterSnapshot()
+        let settings = controller.settings
+        var boundButtons = Set(settings.hotkeyBindings.compactMap { $0.binding.mouseButtonBinding?.button })
+        if let overviewButton = settings.overview.mouseButton { boundButtons.insert(overviewButton) }
+        let unclaimedButton = try XCTUnwrap(MouseButtonBinding.supportedButtons.first { !boundButtons.contains($0) })
+        let mask = UInt32(1) << unclaimedButton
+        let trigger = try XCTUnwrap(HotkeyTrigger.fromHumanReadable("MouseButton\(unclaimedButton)"))
+        let action = "switchWorkspace.next"
+
+        controller.settings.updateTrigger(for: action, newTrigger: trigger)
+        controller.updateHotkeyBindings(controller.settings.hotkeyBindings)
+
+        XCTAssertNotEqual(handler.inputTapThread.filterSnapshot.claimedOtherButtonMask & mask, 0)
+
+        controller.settings.clearBinding(for: action)
+        controller.updateHotkeyBindings(controller.settings.hotkeyBindings)
+
+        XCTAssertEqual(handler.inputTapThread.filterSnapshot.claimedOtherButtonMask & mask, 0)
+    }
+
+    @MainActor
     func testOtherMouseButtonClaimedVsUnclaimed() throws {
         let controller = makeController()
         let handler = controller.mouseEventHandler

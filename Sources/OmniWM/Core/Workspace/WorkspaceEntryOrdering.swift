@@ -27,7 +27,9 @@ enum WorkspaceEntryOrdering {
     static func orderedIndices(
         _ indices: some Collection<Int>,
         in entries: [WindowState],
-        topology: LayoutTopology
+        topology: LayoutTopology,
+        visitsGroups: Bool = false,
+        visitGroup: (Int, ArraySlice<Int>) -> Void = { _, _ in }
     ) -> [Int] {
         guard topology.hasColumns, !indices.isEmpty else { return Array(indices) }
 
@@ -39,11 +41,15 @@ enum WorkspaceEntryOrdering {
 
         var ordered: [Int] = []
         ordered.reserveCapacity(indices.count)
-        for column in topology.columns {
+        for (offset, column) in topology.columns.enumerated() {
+            let start = ordered.count
             for tile in column.tiles {
                 if let index = indexByToken.removeValue(forKey: tile.token) {
                     ordered.append(index)
                 }
+            }
+            if visitsGroups, ordered.count - start > 1 {
+                visitGroup(offset, ordered[start...])
             }
         }
         guard !indexByToken.isEmpty else { return ordered }

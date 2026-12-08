@@ -2,6 +2,7 @@
 // Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
+import Carbon
 @testable import OmniWM
 import XCTest
 
@@ -99,6 +100,17 @@ final class StatusMenuPanelTests: XCTestCase {
         XCTAssertTrue(screen.insetBy(dx: 8, dy: 8).contains(frame))
         XCTAssertEqual(frame.minX, screen.minX + 8)
         XCTAssertEqual(frame.minY, screen.minY + 8)
+    }
+
+    func testRootAndSubmenuHaveNoWindowShadow() throws {
+        let fixture = makeFixture()
+        defer { fixture.cleanup() }
+        fixture.show()
+        fixture.seedSubmenuRows()
+        fixture.host.openSubmenu(.advanced, enterKeyboard: false)
+
+        XCTAssertFalse(try XCTUnwrap(fixture.host.panel).hasShadow)
+        XCTAssertFalse(try XCTUnwrap(fixture.host.submenuPanel).hasShadow)
     }
 
     func testBothPanelsSurviveKeyLossAndDismissalReleasesOnlyTheirLease() throws {
@@ -312,6 +324,139 @@ final class StatusMenuPanelTests: XCTestCase {
         XCTAssertEqual(fixture.model.menuPresentationGeneration, 1)
     }
 
+    func testOpenBranchHighlightFollowsThePointerAcrossControls() async throws {
+        let fixture = makeFixture()
+        defer { fixture.cleanup() }
+        let presentation = fixture.host.presentation
+        fixture.show()
+        fixture.seedSubmenuRows()
+        fixture.host.openSubmenu(.advanced, enterKeyboard: false)
+
+        XCTAssertTrue(presentation.showsBranchHighlight(.advanced))
+        fixture.host.hoverSubmenu(.diagnostics, hovered: true)
+        let crossedDwell = try XCTUnwrap(fixture.host.hoverTask)
+        await fixture.sleeper.waitForPendingSleeps(1)
+
+        XCTAssertEqual(presentation.expandedPage, .advanced)
+        XCTAssertFalse(presentation.showsBranchHighlight(.advanced))
+        XCTAssertFalse(presentation.showsBranchHighlight(.diagnostics))
+        fixture.host.submenuEntered()
+        await crossedDwell.value
+
+        XCTAssertTrue(presentation.showsBranchHighlight(.advanced))
+        fixture.host.hoverSubmenu(.help, hovered: true)
+        let helpDwell = try XCTUnwrap(fixture.host.hoverTask)
+        await fixture.sleeper.waitForPendingSleeps(1)
+        fixture.host.hoverSubmenu(.help, hovered: false)
+        await helpDwell.value
+
+        XCTAssertEqual(presentation.expandedPage, .advanced)
+        XCTAssertFalse(presentation.showsBranchHighlight(.advanced))
+        fixture.host.hoverSubmenu(nil, hovered: true)
+        let closeDwell = try XCTUnwrap(fixture.host.hoverTask)
+        await fixture.sleeper.waitForPendingSleeps(1)
+
+        XCTAssertFalse(presentation.showsBranchHighlight(.advanced))
+        fixture.host.hoverSubmenu(nil, hovered: false)
+        await closeDwell.value
+
+        XCTAssertFalse(presentation.showsBranchHighlight(.advanced))
+        fixture.host.hoverSubmenu(.advanced, hovered: true)
+        XCTAssertTrue(presentation.showsBranchHighlight(.advanced))
+        XCTAssertNil(fixture.host.hoverTask)
+        fixture.host.hoverSubmenu(.diagnostics, hovered: true)
+        try await fixture.elapseHoverDwell()
+
+        XCTAssertEqual(presentation.expandedPage, .diagnostics)
+        XCTAssertTrue(presentation.showsBranchHighlight(.diagnostics))
+        XCTAssertFalse(presentation.showsBranchHighlight(.advanced))
+        XCTAssertEqual(fixture.sleeper.pendingCount, 0)
+    }
+
+    func testFocusRingWaitsForKeyboardUseAndResetsOnReopen() {
+        let fixture = makeFixture()
+        defer { fixture.cleanup() }
+        let presentation = fixture.host.presentation
+        fixture.show()
+        XCTAssertFalse(presentation.showsFocusRing)
+
+        presentation.noteKeyboardUse()
+        XCTAssertTrue(presentation.showsFocusRing)
+        fixture.host.dismiss()
+        fixture.show()
+
+        XCTAssertFalse(presentation.showsFocusRing)
+    }
+
+    func testHardwareArrowKeyMovesMenuFocus() throws {
+        let fixture = makeFixture()
+        defer { fixture.cleanup() }
+        fixture.show()
+        let root = try XCTUnwrap(fixture.host.panel)
+        XCTAssertTrue(root.isKeyWindow)
+        XCTAssertFalse(fixture.host.presentation.showsFocusRing)
+        let downArrow = String(Character(try XCTUnwrap(UnicodeScalar(NSDownArrowFunctionKey))))
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: root.windowNumber, context: nil,
+            characters: downArrow, charactersIgnoringModifiers: downArrow, isARepeat: false,
+            keyCode: UInt16(kVK_DownArrow)
+        ))
+
+        root.sendEvent(event)
+
+        XCTAssertTrue(fixture.host.presentation.showsFocusRing)
+    }
+
+    func testPointerFocusSwitchesBetweenVisibleMenuPanels() throws {
+        let fixture = makeFixture()
+        defer { fixture.cleanup() }
+        fixture.show()
+        fixture.seedSubmenuRows()
+        fixture.host.openSubmenu(.advanced, enterKeyboard: false)
+        let root = try XCTUnwrap(fixture.host.panel)
+        let submenu = try XCTUnwrap(fixture.host.submenuPanel)
+        XCTAssertTrue(root.isKeyWindow)
+        XCTAssertFalse(submenu.isKeyWindow)
+
+        fixture.host.focusPanel(.help)
+        XCTAssertTrue(root.isKeyWindow)
+        XCTAssertFalse(submenu.isKeyWindow)
+
+        fixture.host.focusPanel(.advanced)
+        XCTAssertTrue(submenu.isKeyWindow)
+        XCTAssertFalse(root.isKeyWindow)
+        XCTAssertFalse(fixture.host.presentation.showsFocusRing)
+
+        fixture.host.focusPanel(.root)
+        XCTAssertTrue(root.isKeyWindow)
+        XCTAssertFalse(submenu.isKeyWindow)
+        XCTAssertTrue(submenu.isVisible)
+        let frontToBack = try XCTUnwrap(NSWindow.windowNumbers(options: []))
+        let submenuRank = try XCTUnwrap(frontToBack.firstIndex(of: NSNumber(value: submenu.windowNumber)))
+        let rootRank = try XCTUnwrap(frontToBack.firstIndex(of: NSNumber(value: root.windowNumber)))
+        XCTAssertLessThan(submenuRank, rootRank)
+        XCTAssertEqual(fixture.host.presentation.expandedPage, .advanced)
+    }
+
+    func testEscapeFromAClickedSubmenuShowsTheFocusRing() throws {
+        let fixture = makeFixture()
+        defer { fixture.cleanup() }
+        let presentation = fixture.host.presentation
+        fixture.show()
+        fixture.seedSubmenuRows()
+        fixture.host.openSubmenu(.advanced, enterKeyboard: true)
+        let submenu = try XCTUnwrap(fixture.host.submenuPanel)
+        XCTAssertTrue(submenu.isKeyWindow)
+        XCTAssertFalse(presentation.showsFocusRing)
+
+        fixture.host.handleEscape()
+
+        XCTAssertFalse(submenu.isVisible)
+        XCTAssertNil(presentation.expandedPage)
+        XCTAssertTrue(presentation.showsFocusRing)
+    }
+
     func testEscapeClosesChildFirstWithoutReclaimingLostKeyFocus() throws {
         let fixture = makeFixture()
         defer { fixture.cleanup() }
@@ -330,6 +475,7 @@ final class StatusMenuPanelTests: XCTestCase {
         XCTAssertFalse(submenu.isVisible)
         XCTAssertNil(fixture.host.presentation.expandedPage)
         XCTAssertEqual(fixture.host.presentation.rootFocusGeneration, focusGeneration)
+        XCTAssertFalse(fixture.host.presentation.showsFocusRing)
         XCTAssertFalse(root.isKeyWindow)
         XCTAssertFalse(fixture.controller.focusPolicyEngine.evaluate(.managedFocusRecovery).allowsFocusChange)
         fixture.host.handleEscape()

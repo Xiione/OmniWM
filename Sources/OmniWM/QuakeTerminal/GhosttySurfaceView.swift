@@ -121,9 +121,8 @@ final class GhosttySurfaceView: NSView {
         updateSurfaceOcclusion()
     }
 
-    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
+        nil
     }
 
     isolated deinit {
@@ -289,11 +288,17 @@ final class GhosttySurfaceView: NSView {
     }
 
     override func otherMouseDown(with event: NSEvent) {
-        handleMouseButton(event, button: GHOSTTY_MOUSE_MIDDLE, state: GHOSTTY_MOUSE_PRESS)
+        guard let button = Self.ghosttyButton(forOtherMouseButton: event.buttonNumber) else {
+            return super.otherMouseDown(with: event)
+        }
+        handleMouseButton(event, button: button, state: GHOSTTY_MOUSE_PRESS)
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        handleMouseButton(event, button: GHOSTTY_MOUSE_MIDDLE, state: GHOSTTY_MOUSE_RELEASE)
+        guard let button = Self.ghosttyButton(forOtherMouseButton: event.buttonNumber) else {
+            return super.otherMouseUp(with: event)
+        }
+        handleMouseButton(event, button: button, state: GHOSTTY_MOUSE_RELEASE)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -341,6 +346,12 @@ final class GhosttySurfaceView: NSView {
         let mods = QuakeGhosttyInputBridge.ghosttyMods(event.modifierFlags)
         let flippedY = bounds.height - point.y
         ghostty_surface_mouse_pos(surface, point.x, flippedY, mods)
+    }
+}
+
+extension GhosttySurfaceView {
+    nonisolated static func ghosttyButton(forOtherMouseButton buttonNumber: Int) -> ghostty_input_mouse_button_e? {
+        buttonNumber == Int(CGMouseButton.center.rawValue) ? GHOSTTY_MOUSE_MIDDLE : nil
     }
 }
 

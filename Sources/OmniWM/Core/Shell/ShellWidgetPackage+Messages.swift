@@ -266,11 +266,10 @@ extension ShellWidgetPackage {
         }
         hydrate(key, instance)
         installProviderStateBeforeAction(action, view: view, instance: instance, script: script)
-        let sourceID = event.sourceID
         let bytes = event.bytes
         let trace = traceContext(key, view: view.traceLabel, continuing: ShellFrameTrace.current)
         ShellFrameTrace.shared.record(.handlerStart, context: trace)
-        let status = invokeHandler(action, view: view, instance: instance, sourceID: sourceID, bytes: bytes)
+        let status = invokeHandler(action, view: view, instance: instance, event: event, bytes: bytes)
         ShellFrameTrace.shared.record(.handlerEnd, context: trace)
         failed = status != OMNI_OK
         if status == OMNI_ERR_COMPONENT {
@@ -293,11 +292,16 @@ extension ShellWidgetPackage {
         _ action: UInt32,
         view: ShellWidgetView,
         instance: OpaquePointer,
-        sourceID: UInt64,
+        event: borrowing ShellEvent,
         bytes: [UInt8]
     ) -> omni_status {
-        bytes.withUnsafeBufferPointer { bytes in
-            omni_instance_invoke(
+        let sourceID = event.sourceID
+        let grantsFlexCommand = event.grantsFlexCommand && event.invocationID != nil
+        return bytes.withUnsafeBufferPointer { bytes in
+            if grantsFlexCommand {
+                return invokeFlexClick(action, view: view, instance: instance, sourceID: sourceID, bytes: bytes)
+            }
+            return omni_instance_invoke(
                 instance,
                 view.wire,
                 action,
@@ -331,10 +335,13 @@ extension ShellWidgetPackage {
             let previous = states[key]?.bar
             let revealed = previous?.surface?.visible == false && bar.surface?.visible != false
             guard let instance = script.instances[key] ?? create(key, in: script) else { continue }
-            setValue(instance, .bar) { bar.write(to: &$0) }
-            setValue(instance, .island) { writer in
-                if let surface = bar.surface { surface.write(to: &writer) } else { writer.null() }
-            }
+            let changed = updateBarView(instance, bar, previous: created ? nil : previous)
+                | updateBarWindowLayout(
+                    instance,
+                    available: bar.layoutWindowTargets,
+                    previous: previous?.layoutWindowTargets
+                )
+                | updateVisibleContainers(instance, bar.visibleContainers, previous: previous?.visibleContainers)
             states[key]?.bar = bar
             if declaration.hasTrigger, created || bar.displayChanged(from: previous) {
                 await trigger(
@@ -349,9 +356,34 @@ extension ShellWidgetPackage {
             await renderVisible(
                 key,
                 instance,
-                changed: revealed ? nil : ShellDataKey.bar.bit | ShellDataKey.island.bit
+                changed: revealed ? nil : changed
             )
         }
+    }
+
+    private func updateBarView(_ instance: OpaquePointer, _ bar: ShellBarData, previous: ShellBarData?) -> UInt64 {
+        guard bar.viewDiffers(from: previous) else { return 0 }
+        setValue(instance, .bar) { bar.write(to: &$0) }
+        setValue(instance, .island) { writer in
+            if let surface = bar.surface { surface.write(to: &writer) } else { writer.null() }
+        }
+        return ShellDataKey.bar.bit | ShellDataKey.island.bit
+    }
+
+    private func updateBarWindowLayout(_ instance: OpaquePointer, available: Bool, previous: Bool?) -> UInt64 {
+        guard available != (previous ?? false) else { return 0 }
+        setValue(instance, .barWindowLayout) { writer in
+            if available { writer.bool(true) } else { writer.null() }
+        }
+        return ShellDataKey.barWindowLayout.bit
+    }
+
+    private func updateVisibleContainers(_ instance: OpaquePointer, _ count: Int?, previous: Int?) -> UInt64 {
+        guard count != previous else { return 0 }
+        setValue(instance, .visibleContainers) { writer in
+            if let count { writer.number(Double(count)) } else { writer.null() }
+        }
+        return ShellDataKey.visibleContainers.bit
     }
 
     private func removeWindow(_ id: UUID, in script: ShellScript) {

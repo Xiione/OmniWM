@@ -12,12 +12,14 @@ enum ShellStyleFixture {
     static let defaults = directory.deletingLastPathComponent()
         .appendingPathComponent("Sources/OmniWM/ShellDefault", isDirectory: true)
 
+    static let temporaryRoot = runnerFixtureRoot ?? FileManager.default.temporaryDirectory
+
     static func themeFiles(in layer: URL) throws -> [URL] {
         let folder = layer.appendingPathComponent("themes", isDirectory: true)
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-        ).filter { $0.pathExtension == "toml" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        ).filter { $0.pathExtension == "luau" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     static func themes() throws -> [(profile: String, source: URL)] {
@@ -79,10 +81,36 @@ enum ShellStyleFixture {
         return backups
     }
 
+    static func discard(_ folder: URL) throws {
+        guard runnerFixtureRoot != nil,
+              let trash = try? trashRoot.get().appendingPathComponent(UUID().uuidString, isDirectory: true),
+              rename(folder.path, trash.path) == 0
+        else { return try FileManager.default.removeItem(at: folder) }
+        discards.async { try? FileManager.default.removeItem(at: trash) }
+    }
+
+    private static let runnerFixtureRoot: URL? = {
+        guard let path = ProcessInfo.processInfo.environment["OMNIWM_TEST_SHELL_FIXTURE_ROOT"], path.hasPrefix("/")
+        else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }()
+
+    private static let discards = DispatchQueue(label: "omniwm.tests.shell-discards", qos: .utility)
+
+    private static let trashRoot = Result<URL, Error> {
+        let trash = templateRoot.appendingPathComponent("trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        return trash
+    }
+
     private static let templateRoot: URL = {
-        atexit { try? FileManager.default.removeItem(at: ShellStyleFixture.templateRoot) }
-        return FileManager.default.temporaryDirectory
-            .appendingPathComponent("omniwm-shell-template-\(UUID().uuidString)", isDirectory: true)
+        atexit {
+            if ShellStyleFixture.runnerFixtureRoot != nil {
+                ShellStyleFixture.discards.sync {}
+            }
+            try? FileManager.default.removeItem(at: ShellStyleFixture.templateRoot)
+        }
+        return temporaryRoot.appendingPathComponent("omniwm-shell-template-\(UUID().uuidString)", isDirectory: true)
     }()
 
     private static let preparedTemplate = Result<(shell: URL, backups: [URL]), Error> {
@@ -100,6 +128,9 @@ enum ShellStyleFixture {
         try FileManager.default.createDirectory(
             at: shell.deletingLastPathComponent(), withIntermediateDirectories: true
         )
+        guard clonefile(template.path, shell.path, UInt32(CLONE_NOFOLLOW)) != 0 else { return }
+        let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+        guard code == .ENOTSUP || code == .EXDEV else { throw POSIXError(code) }
         try FileManager.default.copyItem(at: template, to: shell)
     }
 }

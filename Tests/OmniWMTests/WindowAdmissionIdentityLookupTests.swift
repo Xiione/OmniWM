@@ -415,9 +415,6 @@ final class WindowAdmissionIdentityLookupTests: XCTestCase {
     }
 
     func testDefaultLookupCreatesNoAXContextForPolicyExcludedApp() async throws {
-        guard AXIsProcessTrusted() else {
-            throw MissingTestPrerequisite("Observing AX context creation requires Accessibility trust")
-        }
         guard let app = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleIdentifier == "com.apple.controlcenter" || $0.bundleIdentifier == "com.apple.notificationcenterui"
         }) else {
@@ -427,11 +424,12 @@ final class WindowAdmissionIdentityLookupTests: XCTestCase {
         XCTAssertFalse(AXManager.shouldTrack(app, pid: pid))
         XCTAssertNil(AppAXContextRegistry.contexts[pid])
 
-        let axRef = try await AXEventHandler.lookupCreatedWindowIdentity(
+        let identity = try await AXEventHandler.lookupCreatedWindowIdentity(
             WindowToken(pid: pid, windowId: 3_999_999_001)
         )
 
-        XCTAssertNil(axRef)
+        XCTAssertNil(identity.axRef)
+        XCTAssertFalse(identity.isSteamBootstrap)
         XCTAssertNil(AppAXContextRegistry.contexts[pid])
     }
 
@@ -485,5 +483,17 @@ final class WindowAdmissionIdentityLookupTests: XCTestCase {
         XCTAssertFalse(handler.isCreatedWindowDeferred(windowId))
         XCTAssertEqual(requests, 1)
         XCTAssertEqual(handler.admissionRetryStateByWindowId[windowId]?.attempt, 2)
+    }
+}
+
+extension AXEventHandler {
+    var createdWindowAXRefProvider: (WindowToken) async throws -> AXWindowRef? {
+        get {
+            let provider = createdWindowIdentityProvider
+            return { try await provider($0).axRef }
+        }
+        set {
+            createdWindowIdentityProvider = { .init(axRef: try await newValue($0)) }
+        }
     }
 }

@@ -8,7 +8,6 @@ import Foundation
 final class AXEventHandler {
     static let stabilizationRetryDelay: Duration = .milliseconds(100)
     static let createdWindowRetryLimit = 5
-    static let createPlacementContextTTL: TimeInterval = 15
     static let activationRetryLimit = 5
     private static let windowCloseFocusRecoveryDuration: TimeInterval = 0.6
     static let sameAppCloseProbeDelay: Duration = .milliseconds(80)
@@ -41,10 +40,12 @@ final class AXEventHandler {
     private var nextManagedReplacementEventSequence: UInt64 = 0
     var visibleWindowInfoProvider: () -> [WindowServerInfo]
     var windowInfoProvider: (UInt32) -> WindowServerInfo?
+    var scriptWindowTitleObserver: ConfigScriptEventObservers?
     var windowTitleProvider: @MainActor (UInt32) -> String? = { AXWindowService.titlePreferFast(windowId: $0) }
     var windowInfoBatchProvider: (Set<UInt32>) async throws -> [UInt32: WindowServerInfo]?
-    var createdWindowAXRefProvider: (WindowToken) async throws -> AXWindowRef? = lookupCreatedWindowIdentity
+    var createdWindowIdentityProvider: (WindowToken) async throws -> CreatedWindowIdentity = lookupCreatedWindowIdentity
     var frameObservations = FrameObservations()
+    var borderBoundsObservation = BorderBoundsObservation()
     var lifecycleQueries = LifecycleQueries()
     var windowSubscriptionProvider: ([UInt32]) -> Bool
     var preparedWindowSubscriptionRetainCounts: [UInt32: Int] = [:]
@@ -54,12 +55,11 @@ final class AXEventHandler {
     var lastWindowSubscriptionFailureRevision: UInt64?
     var managedWindowIdentityRebindAcknowledgementProvider:
         ((AXManagedWindowIdentity, AXManagedWindowIdentity) async -> Bool)?
+    var rebindMinimizationProvider: ((AXWindowRef) async -> WindowMinimizationObservation?)?
     var managedWindowIdentityRebindFinalizationProvider:
         ((AXManagedWindowIdentity, AXManagedWindowIdentity) async -> Bool)?
     var managedWindowIdentityRebindTargetIsAliveProvider: ((pid_t) -> Bool)?
-    var frontmostApplicationPIDProvider: () -> pid_t? = {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier
-    }
+    var frontmostApplicationPIDProvider: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
     var applicationIsHiddenProvider: @MainActor (pid_t) -> Bool = AXEventHandler.nativeApplicationIsHidden
     var applicationIsTerminatedProvider: (pid_t) -> Bool = { pid in

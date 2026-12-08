@@ -36,7 +36,7 @@ enum VitreusFixture {
 
     static func shell() throws -> URL {
         _ = try ShellFontFixture.fonts()
-        let shell = FileManager.default.temporaryDirectory
+        let shell = ShellStyleFixture.temporaryRoot
             .appendingPathComponent("vitreus-\(UUID().uuidString)/shell", isDirectory: true)
         XCTAssertEqual(try ShellStyleFixture.prepare(into: shell), [])
         XCTAssertTrue(try ShellProfiles.select("vitreus", in: shell))
@@ -44,7 +44,7 @@ enum VitreusFixture {
     }
 
     static func remove(_ shell: URL) {
-        try? FileManager.default.removeItem(at: shell.deletingLastPathComponent())
+        try? ShellStyleFixture.discard(shell.deletingLastPathComponent())
     }
 
     static func config(_ shell: URL) throws -> ShellConfig {

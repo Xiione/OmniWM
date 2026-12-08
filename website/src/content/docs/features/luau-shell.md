@@ -21,6 +21,7 @@ OmniShell is OmniWM’s editable Luau desktop shell. It draws the [workspace bar
 | Guide | What you will build |
 |---|---|
 | [Build your first widget](/omnishell/guides/first-widget/) | A clock with a declared setting and a place on the bar. |
+| [Build your first style](/omnishell/guides/first-style/) | A local style with its own palette and bar appearance. |
 | [Build a menu](/omnishell/guides/menus/) | A button, action rows, a submenu and an optional edge drawer. |
 | [Build a Dynamic Island](/omnishell/guides/dynamic-island/) | A separate profile, expanding root and reusable clock component. |
 | [Luau API reference](/omnishell/reference/) | Browse every shipped type and function by topic or name. |
@@ -58,7 +59,7 @@ The original guide has moved into focused pages. Existing links to its sections 
 | Section | New page |
 |---|---|
 | <span id="the-shell-folder">The shell folder</span> | [Open section](/omnishell/configuration/profiles-palettes/#the-shell-folder) |
-| <span id="shelltoml">shell.toml</span> | [Open section](/omnishell/configuration/profiles-palettes/#profile-settings) |
+| <span id="shelltoml">shell.luau</span> | [Open section](/omnishell/configuration/profiles-palettes/#profile-settings) |
 | <span id="persistent-island">Persistent island</span> | [Open section](/omnishell/configuration/islands-components/#enable-and-place-an-island) |
 | <span id="writing-a-widget">Writing a widget</span> | [Open section](/omnishell/guides/first-widget/) |
 | <span id="visual-options-for-custom-bar-widgets">Visual options for custom bar widgets</span> | [Open section](/omnishell/reference/components-configuration/) |

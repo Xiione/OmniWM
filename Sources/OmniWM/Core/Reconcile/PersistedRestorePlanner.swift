@@ -12,6 +12,8 @@ enum PersistedRestorePlanner {
         let consumedEntries: Set<PersistedWindowRestoreConsumptionKey>
         let monitors: [Monitor]
         let workspaceIdForName: (String) -> WorkspaceDescriptor.ID?
+        var titleReservedEntries: Set<PersistedWindowRestoreConsumptionKey> = []
+        var supersededEntries: Set<PersistedWindowRestoreConsumptionKey> = []
     }
 
     struct Plan: Equatable {
@@ -25,19 +27,34 @@ enum PersistedRestorePlanner {
         let dwindlePlacement: PersistedDwindlePlacement?
         let consumedKey: PersistedWindowRestoreKey
         let consumedEntry: PersistedWindowRestoreConsumptionKey
+        let claimSource: PersistedRestoreClaimSource
+        let reservesEntryForItsTitle: Bool
+        let isTitleClaim: Bool
     }
 
-    static func plan(_ input: Input) -> Plan? {
-        guard let persistedEntry = soleHydrationMatch(
-                  token: input.token,
-                  metadata: input.metadata,
-                  catalog: input.catalog,
-                  consumedEntries: input.consumedEntries
-              ),
-              let workspaceId = input.workspaceIdForName(persistedEntry.restoreIntent.workspaceName)
-        else {
-            return nil
+    static func plan(
+        _ input: borrowing Input,
+        isFirstSighting: Bool = false,
+        claimableDepartures: () -> [PersistedWindowRestoreEntry] = { [] },
+        hasBlockingSibling: (PersistedWindowRestoreBaseKey, _ blocksSameProcess: Bool) -> Bool = { _, _ in false },
+        savedNiriColumnIsFree: (WorkspaceDescriptor.ID, Int) -> Bool = { _, _ in true }
+    ) -> Plan? {
+        guard let baseKey = PersistedWindowRestoreBaseKey(metadata: input.metadata) else { return nil }
+        let title = PersistedWindowRestoreKey.normalizeTitle(input.metadata.title)
+        let titledMatch = soleHydrationMatch(input, baseKey: baseKey, title: title)
+        let match: (PersistedWindowRestoreEntry, PersistedRestoreClaimSource)?
+        if let titledMatch {
+            match = (input.catalog.entries[titledMatch.index], .boot(index: titledMatch.index))
+        } else {
+            guard isFirstSighting else { return nil }
+            match = firstSightingMatch(
+                input, baseKey: baseKey, title: title, departures: claimableDepartures(),
+                hasBlockingSibling: hasBlockingSibling
+            )
         }
+        guard let (persistedEntry, claimSource) = match,
+              let workspaceId = input.workspaceIdForName(persistedEntry.restoreIntent.workspaceName)
+        else { return nil }
 
         let preferredMonitor = resolvePersistedPreferredMonitor(
             persistedEntry.restoreIntent.preferredMonitor,
@@ -53,6 +70,11 @@ enum PersistedRestorePlanner {
                 preferredMonitor: preferredMonitor
             )
             : nil
+        let isIdentityMatch = titledMatch?.isIdentityMatch == true
+        let niriPlacement = persistedEntry.restoreIntent.niriPlacement
+        let keepsNiriSlot = isIdentityMatch || titledMatch != nil && niriPlacement.map {
+            savedNiriColumnIsFree(workspaceId, $0.columnIndex)
+        } == true
 
         return Plan(
             persistedEntry: persistedEntry,
@@ -60,23 +82,25 @@ enum PersistedRestorePlanner {
             preferredMonitorId: preferredMonitor?.id,
             targetMode: targetMode,
             floatingFrame: floatingFrame,
-            niriPlacement: persistedEntry.restoreIntent.niriPlacement,
+            niriPlacement: keepsNiriSlot ? niriPlacement : niriPlacement?.withoutColumnPosition,
             detachedNiriContainerSizingState: persistedEntry.restoreIntent.detachedNiriContainerSizingState,
-            dwindlePlacement: persistedEntry.restoreIntent.dwindlePlacement,
+            dwindlePlacement: titledMatch == nil ? nil : persistedEntry.restoreIntent.dwindlePlacement,
             consumedKey: persistedEntry.key,
-            consumedEntry: PersistedWindowRestoreConsumptionKey(entry: persistedEntry)
+            consumedEntry: PersistedWindowRestoreConsumptionKey(entry: persistedEntry),
+            claimSource: claimSource,
+            reservesEntryForItsTitle: titledMatch == nil && persistedEntry.key.title != nil
+                && persistedEntry.key.title != title,
+            isTitleClaim: titledMatch != nil && !isIdentityMatch
         )
     }
 
     private static func soleHydrationMatch(
-        token: WindowToken,
-        metadata: ManagedReplacementMetadata,
-        catalog: PersistedWindowRestoreCatalog,
-        consumedEntries: Set<PersistedWindowRestoreConsumptionKey>
-    ) -> PersistedWindowRestoreEntry? {
-        guard let baseKey = PersistedWindowRestoreBaseKey(metadata: metadata) else { return nil }
-        let entries = catalog.entries
-        let span = entries.span
+        _ input: borrowing Input,
+        baseKey: borrowing PersistedWindowRestoreBaseKey,
+        title: borrowing String?
+    ) -> (index: Int, isIdentityMatch: Bool)? {
+        let token = input.token
+        let span = input.catalog.entries.span
         var hasHardMatch = false
         var match: Int?
         var matchCount = 0
@@ -86,25 +110,71 @@ enum PersistedRestorePlanner {
             && span[index].identity?.bundleId == baseKey.bundleId
         {
             hasHardMatch = true
-            guard !consumedEntries.contains(PersistedWindowRestoreConsumptionKey(entry: span[index])) else {
+            guard !input.consumedEntries.contains(PersistedWindowRestoreConsumptionKey(entry: span[index])) else {
                 continue
             }
             match = index
             matchCount += 1
         }
         if !hasHardMatch {
-            let title = PersistedWindowRestoreKey.normalizeTitle(metadata.title)
             for index in span.indices
                 where span[index].key.baseKey == baseKey
                 && (span[index].key.title == nil || span[index].key.title == title)
-                && !consumedEntries.contains(PersistedWindowRestoreConsumptionKey(entry: span[index]))
             {
+                let key = PersistedWindowRestoreConsumptionKey(entry: span[index])
+                guard !input.consumedEntries.contains(key), !input.supersededEntries.contains(key) else { continue }
                 match = index
                 matchCount += 1
             }
         }
         guard matchCount == 1, let match else { return nil }
-        return entries[match]
+        return (match, hasHardMatch)
+    }
+
+    private static func firstSightingMatch(
+        _ input: borrowing Input,
+        baseKey: borrowing PersistedWindowRestoreBaseKey,
+        title: borrowing String?,
+        departures: borrowing [PersistedWindowRestoreEntry],
+        hasBlockingSibling: (PersistedWindowRestoreBaseKey, Bool) -> Bool
+    ) -> (PersistedWindowRestoreEntry, PersistedRestoreClaimSource)? {
+        let bootEntries = input.catalog.entries.span
+        let bootCount = bootEntries.count
+        var titleMatch: Int?
+        var titleMatchCount = 0
+        var unreservedMatch: Int?
+        var unreservedCount = 0
+
+        func consider(_ entry: borrowing PersistedWindowRestoreEntry, at index: Int) {
+            guard entry.key.baseKey == baseKey, entry.identity?.pid != input.token.pid else { return }
+            let key = PersistedWindowRestoreConsumptionKey(entry: entry)
+            if index < bootCount {
+                guard !input.consumedEntries.contains(key), !input.supersededEntries.contains(key) else { return }
+            }
+            if entry.key.title != nil, entry.key.title == title {
+                titleMatch = index
+                titleMatchCount += 1
+            }
+            if !input.titleReservedEntries.contains(key) {
+                unreservedMatch = index
+                unreservedCount += 1
+            }
+        }
+
+        for index in bootEntries.indices {
+            consider(bootEntries[index], at: index)
+        }
+        let departedEntries = departures.span
+        for index in departedEntries.indices {
+            consider(departedEntries[index], at: bootCount + index)
+        }
+        let uniqueTitle = titleMatchCount == 1 ? titleMatch : nil
+        guard let index = uniqueTitle ?? (unreservedCount == 1 ? unreservedMatch : nil),
+              !hasBlockingSibling(baseKey, uniqueTitle == nil)
+        else { return nil }
+        return index < bootCount
+            ? (input.catalog.entries[index], .boot(index: index))
+            : (departures[index - bootCount], .departure)
     }
 
     private static func resolvePersistedPreferredMonitor(

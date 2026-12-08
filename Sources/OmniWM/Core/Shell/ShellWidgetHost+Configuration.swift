@@ -54,7 +54,7 @@ extension ShellWidgetHost {
     }
 
     func publishConfigurationCatalog(to state: WidgetState) {
-        let enabled = state.name == config.island?.root
+        let enabled = state.name == config.island?.root && !state.isBarComponent
         let catalog = configurationCatalog.flatMap { value in
             enabled && value.root == state.name && value.directories == config.directories ? value : nil
         }
@@ -63,10 +63,10 @@ extension ShellWidgetHost {
 
     var configurationMetadataPaths: [URL] {
         let manifests = configurationCatalog?.entries.flatMap { entry in
-            entry.sources.map { $0.appendingPathComponent("component.toml") }
+            entry.sources.map { $0.appendingPathComponent(ShellComponentCatalog.manifestName) }
         } ?? []
         let settings = config.island.map { island in
-            config.directories.map { $0.appendingPathComponent("widgets/\(island.root)/settings.toml") }
+            config.directories.map { $0.appendingPathComponent("widgets/\(island.root)/\(ShellRootSettings.fileName)") }
         } ?? []
         return manifests + settings
     }

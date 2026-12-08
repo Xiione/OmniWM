@@ -5,9 +5,13 @@ import AppKit
 import Foundation
 
 extension WMController {
-    func shouldRaiseManagedFocus(origin: ManagedFocusOrigin, entry: borrowing WindowState) -> Bool {
-        guard origin == .focusFollowsMouse else { return true }
-        guard settings.focus.raiseOnMouseFocus else { return false }
+    func shouldRaiseManagedFocus(
+        _ origin: ManagedFocusOrigin,
+        entry: borrowing WindowState,
+        request: ManagedFocusRequest? = nil
+    ) -> Bool {
+        guard origin.allowsSameAppHandoff else { return true }
+        if origin == .focusFollowsMouse, !settings.focus.raiseOnMouseFocus { return false }
         guard entry.mode == .tiling, let windowId = UInt32(exactly: entry.windowId) else { return true }
         var candidates: Set<UInt32> = []
         for workspaceId in workspaceManager.visibleWorkspaceIds() {
@@ -20,7 +24,13 @@ extension WMController {
             }
         }
         guard !candidates.isEmpty else { return true }
-        return windowFocusOperations.hasOverlappingWindowsAbove(windowId, candidates) != true
+        let landingFrame: CGRect?
+        if let request, intentLedger.defersRetryRaise(for: request, requiringLandingCoverage: true) {
+            landingFrame = settledKeyboardFocusFrame(for: entry)
+        } else {
+            landingFrame = nil
+        }
+        return windowFocusOperations.hasOverlappingWindowsAbove(windowId, candidates, landingFrame) != true
     }
 
     @discardableResult
@@ -28,9 +38,11 @@ extension WMController {
         _ request: ManagedFocusRequest,
         entry: WindowState,
         validatesPointer: Bool,
+        allowsRaise: Bool? = nil,
         isRetry: Bool = false,
         preferredSameAppSourceToken: WindowToken? = nil,
-        raisesWindow: Bool = true
+        raisesWindow: Bool = true,
+        queuesCoveredFocus: Bool = false
     ) -> Bool {
         guard let liveRequest = intentLedger.activeManagedRequest(requestId: request.requestId),
               liveRequest.token == entry.token,
@@ -40,17 +52,15 @@ extension WMController {
                   workspaceId: liveRequest.workspaceId,
                   requestId: liveRequest.requestId
               )
-        else {
-            return false
-        }
+        else { return false }
 
         guard validateMouseFocusRequest(liveRequest, validatesPointer: validatesPointer) else { return false }
 
-        let focusesWithoutRaise = !shouldRaiseManagedFocus(origin: liveRequest.origin, entry: entry)
+        let allowsRaise = allowsRaise ?? shouldRaiseManagedFocus(liveRequest.origin, entry: entry, request: liveRequest)
         guard let axRef = entry.axRef else {
-            return focusHostedWindow(entry, request: liveRequest, raisesWindow: !focusesWithoutRaise)
+            return focusHostedWindow(entry, request: liveRequest, raisesWindow: allowsRaise)
         }
-        guard focusesWithoutRaise else {
+        if allowsRaise {
             return frontManagedFocusRequest(liveRequest, entry: entry, raisesWindow: raisesWindow)
         }
         guard canFocusWindow(pid: entry.pid, windowId: entry.windowId) else {
@@ -60,7 +70,8 @@ extension WMController {
         if case .awaitingSameAppActivation = liveRequest.phase {
             return false
         }
-        if let sourceToken = preferredSameAppSourceToken ?? workspaceManager.renderableFocusToken,
+        let sourceToken = preferredSameAppSourceToken ?? workspaceManager.renderableFocusToken
+        if let sourceToken,
            sourceToken != liveRequest.token,
            sourceToken.pid == liveRequest.token.pid,
            let sourceEntry = workspaceManager.entry(for: sourceToken),
@@ -80,6 +91,9 @@ extension WMController {
                 return false
             }
             return false
+        }
+        if queuesCoveredFocus, let sourceToken, sourceToken.pid != entry.pid {
+            return submitWindowFocus(pid: entry.pid, windowId: entry.windowId, axRef: axRef)
         }
         return performWindowFocusOnly(pid: entry.pid, windowId: entry.windowId, axRef: axRef)
     }
@@ -110,9 +124,9 @@ extension WMController {
         else {
             return
         }
-        guard focusFollowsMouseEnabled,
-              focusFollowsMouseAllowsFocus(on: liveRequest.token, validatesPointer: true),
-              canFocusWindow(pid: entry.pid, windowId: entry.windowId)
+        guard liveRequest.origin != .focusFollowsMouse ||
+            (focusFollowsMouseEnabled && focusFollowsMouseAllowsFocus(on: liveRequest.token, validatesPointer: true)),
+            canFocusWindow(pid: entry.pid, windowId: entry.windowId)
         else {
             cancelManagedFocusRequestAndRestoreSource(
                 liveRequest,
@@ -120,7 +134,7 @@ extension WMController {
             )
             return
         }
-        let raisesWindow = shouldRaiseManagedFocus(origin: liveRequest.origin, entry: entry)
+        let raisesWindow = shouldRaiseManagedFocus(liveRequest.origin, entry: entry, request: liveRequest)
         guard let axRef = entry.axRef else {
             _ = shellAppWindowManager.focus(entry.token, raisesWindow: raisesWindow)
             return

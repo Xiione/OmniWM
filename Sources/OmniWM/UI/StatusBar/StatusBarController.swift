@@ -14,7 +14,6 @@ final class StatusBarController: NSObject {
     private let settings: SettingsStore
     private let cliManager: AppCLIManager?
     private let updateCoordinator: (any AppUpdateCoordinating)?
-    private let openWelcome: ((SettingsStore, WMController) -> Void)?
     private let statusItemDefaults: UserDefaults
     private let recordingPulseKey = "omniwm.recordingPulse"
     private weak var controller: WMController?
@@ -33,48 +32,31 @@ final class StatusBarController: NSObject {
         hiddenBarController: HiddenBarController,
         cliManager: AppCLIManager? = nil,
         updateCoordinator: (any AppUpdateCoordinating)? = nil,
-        openWelcome: ((SettingsStore, WMController) -> Void)? = nil,
         statusItemDefaults: UserDefaults = .standard
     ) {
         self.hiddenBarController = hiddenBarController
         self.settings = settings
         self.cliManager = cliManager
         self.updateCoordinator = updateCoordinator
-        self.openWelcome = openWelcome
         self.statusItemDefaults = statusItemDefaults
         self.controller = controller
         super.init()
     }
 
     func setup() {
-        guard statusItem == nil else { return }
+        guard menuHost == nil else { return }
         installOwnedStatusItems()
     }
 
     static let maxStatusBarAppNameLength = 15
 
     private func installOwnedStatusItems() {
-        guard statusItem == nil, let controller else { return }
+        guard menuHost == nil, let controller else { return }
 
         StatusItemPersistence.repairOwnedRestoreState(
             defaults: statusItemDefaults,
             screenFrames: NSScreen.screens.map(\.frame)
         )
-
-        let ownedStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        StatusItemPersistence.configureMandatoryItem(ownedStatusItem, as: .main)
-        statusItem = ownedStatusItem
-
-        guard let button = statusButton else { return }
-        button.image = OmniWMBrandMark.statusItemImage(pointSize: Self.statusIconPointSize)
-        button.target = self
-        button.action = #selector(handleClick(_:))
-        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.setAccessibilityElement(true)
-        menuBarAppearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
-            Task { @MainActor in self?.updateMenuBarAppearance() }
-        }
-        updateMenuBarAppearance()
 
         let model = StatusMenuModel(settings: settings, controller: controller)
         model.ipcMenuEnabled = cliManager != nil
@@ -83,7 +65,6 @@ final class StatusBarController: NSObject {
         model.checkForUpdatesAction = { [weak self] in
             self?.updateCoordinator?.checkForUpdatesManually()
         }
-        model.openWelcomeAction = openWelcome
         let host = StatusMenuHost(model: model, controller: controller)
         host.isExemptWindow = { [weak hiddenBarController] in
             hiddenBarController?.statusItems.ownsStatusItemWindow($0) == true
@@ -91,15 +72,9 @@ final class StatusBarController: NSObject {
         }
         menuHost = host
 
-        hiddenBarController.statusItems.bind(omniButton: button)
         hiddenBarController.setup()
-        refreshWorkspaces()
-    }
-
-    private func updateMenuBarAppearance() {
-        guard let button = statusButton, let manager = controller?.workspaceBarManager else { return }
-        manager.menuBarIsDark = WorkspaceBarManager.isDark(button.effectiveAppearance)
-        manager.refreshMenuBarAppearance()
+        if settings.statusBar.enabled { installStatusItem() }
+        updateMenuBarAppearance()
     }
 
     enum StatusItemClickRoute {
@@ -218,8 +193,8 @@ final class StatusBarController: NSObject {
             button.image?.accessibilityDescription = String(localized: "OmniWM, Secure Input is on")
             button.toolTip = String(localized: "Secure Input is on: Option shortcuts are paused")
         } else if let kind = controller?.keyboardModeKind, kind != .normal {
-            button.image = Self.keyboardModeStatusImage(kind)
-            button.toolTip = Self.keyboardModeToolTip(kind)
+            button.image = Self.keyboardModeStatusImage(kind, name: controller?.keyboardModeName)
+            button.toolTip = Self.keyboardModeToolTip(kind, name: controller?.keyboardModeName)
         } else if let layout {
             button.image = settings.statusBar.showIcon ? Self.brandedLayoutImage(layout) : Self.layoutGlyph(layout)
             button.toolTip = Self.layoutDisplayName(layout)
@@ -285,7 +260,10 @@ final class StatusBarController: NSObject {
         let summary = settings.statusBar.showWorkspaceName || settings.statusBar.showLayout
             ? controller?.activeStatusBarWorkspaceSummary()
             : nil
-        let modeTitle = Self.keyboardModeTitle(controller?.keyboardModeKind ?? .normal)
+        let modeTitle = Self.keyboardModeTitle(
+            controller?.keyboardModeKind ?? .normal,
+            name: controller?.keyboardModeName
+        )
         let hasStateIcon = controller?.traceCaptureStatus.profile != nil || controller?.isSecureInputIndicated == true
             || modeTitle != nil
         updateButtonAppearance(button, controller: controller, summary: summary, hasStateIcon: hasStateIcon)
@@ -321,11 +299,48 @@ final class StatusBarController: NSObject {
         dismissPanel()
         menuHost = nil
         hiddenBarController.cleanup()
-        menuBarAppearanceObservation = nil
         controller?.workspaceBarManager.menuBarIsDark = false
-        if let item = statusItem {
-            NSStatusBar.system.removeStatusItem(item)
-            statusItem = nil
+        removeStatusItem()
+    }
+}
+
+extension StatusBarController {
+    func applyStatusItemVisibility() {
+        guard menuHost != nil, settings.statusBar.enabled != (statusItem != nil) else { return }
+        if settings.statusBar.enabled { installStatusItem() } else { removeStatusItem() }
+        updateMenuBarAppearance()
+    }
+
+    private func installStatusItem() {
+        guard statusItem == nil else { return }
+        let ownedStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        StatusItemPersistence.configureMandatoryItem(ownedStatusItem, as: .main)
+        statusItem = ownedStatusItem
+
+        guard let button = statusButton else { return }
+        button.image = OmniWMBrandMark.statusItemImage(pointSize: Self.statusIconPointSize)
+        button.target = self
+        button.action = #selector(handleClick(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.setAccessibilityElement(true)
+        menuBarAppearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in self?.updateMenuBarAppearance() }
         }
+        hiddenBarController.statusItems.bind(omniButton: button)
+        refreshWorkspaces()
+    }
+
+    private func removeStatusItem() {
+        menuBarAppearanceObservation = nil
+        guard let item = statusItem else { return }
+        NSStatusBar.system.removeStatusItem(item)
+        statusItem = nil
+    }
+
+    func updateMenuBarAppearance() {
+        guard let manager = controller?.workspaceBarManager else { return }
+        manager.menuBarIsDark = statusButton.map { WorkspaceBarManager.isDark($0.effectiveAppearance) }
+            ?? WMController.effectiveAppearanceUsesDarkAqua
+        manager.refreshMenuBarAppearance()
     }
 }

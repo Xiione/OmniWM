@@ -91,7 +91,7 @@ extension WorkspaceSwipePresentation {
             cancel(flight, reason: "display-link-unavailable")
             return false
         }
-        controller.surfaceReconciler.reconcileNow()
+        controller.surfaceReconciler.reconcileWorkspacePresentationNow()
         present(flight, at: now)
         commit(flight)
         guard isCurrent(flight), flight.committing else { return false }
@@ -101,8 +101,8 @@ extension WorkspaceSwipePresentation {
 
     func finishKeyboardMotion(_ flight: Flight) {
         flight.motionFinished = true
-        if let reason = flight.deferredFinishReason {
-            cancel(flight, reason: reason)
+        if let confirmed = flight.deferredHandoffConfirmation {
+            finishHandoff(flight, confirmed: confirmed)
         } else {
             refreshController?.stopDisplayLinkIfIdle(for: flight.preparation.monitor.displayId)
         }

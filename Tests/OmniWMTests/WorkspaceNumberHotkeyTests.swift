@@ -58,17 +58,17 @@ final class WorkspaceNumberHotkeyTests: XCTestCase {
         XCTAssertNil(bindings.first { $0.id == "switchWorkspace.14" })
     }
 
-    func testTOMLAcceptsWorkspaceActionsAboveNineAndDoesNotRequireThem() throws {
+    func testLuauAcceptsWorkspaceActionsAboveNineAndDoesNotRequireThem() throws {
         var export = SettingsExport.defaults()
         let chord = HotkeyTrigger.chord(KeyBinding(keyCode: UInt32(kVK_ANSI_0), modifiers: UInt32(optionKey)))
         try export.hotkeyBindings.append(XCTUnwrap(
             HotkeyBindingRegistry.makeBinding(id: "switchWorkspace.9", trigger: chord)
         ))
 
-        let decoded = try SettingsTOMLCodec.decode(SettingsTOMLCodec.encode(export))
+        let decoded = try SettingsLuauFixture.decode(SettingsLuauDocument.initialSource(export))
         XCTAssertEqual(decoded.hotkeyBindings.first { $0.id == "switchWorkspace.9" }?.binding, chord)
 
-        let withoutDynamic = try SettingsTOMLCodec.decode(SettingsTOMLCodec.encode(.defaults()))
+        let withoutDynamic = try SettingsLuauFixture.decode(SettingsLuauDocument.initialSource(.defaults()))
         XCTAssertEqual(withoutDynamic.hotkeyBindings, HotkeyBindingRegistry.defaults())
     }
 
@@ -137,7 +137,22 @@ final class WorkspaceNumberHotkeyTests: XCTestCase {
         XCTAssertNotNil(settings.hotkeyBindings.first { $0.id == "switchWorkspace.9" })
     }
 
-    private func makeSettingsStore() -> SettingsStore {
+    func testChangingWorkspaceLabelSavesWithoutGatheringHotkeyInputs() throws {
+        let settings = makeSettingsStore(autosaveEnabled: true)
+        let workspace = try XCTUnwrap(settings.workspaces.configurations.first)
+        let label = "Work"
+        settings.liveWorkspaceNamesForHotkeys = {
+            XCTFail("Changing a display label should not gather workspace names for hotkeys")
+            return []
+        }
+
+        settings.workspaces.configurations[settings.workspaces.configurations.startIndex].displayName = label
+
+        let saved = try SettingsLuauDocument(Data(contentsOf: settings.settingsFileURL)).export
+        XCTAssertEqual(saved.workspaceConfigurations.first { $0.name == workspace.name }?.displayName, label)
+    }
+
+    private func makeSettingsStore(autosaveEnabled: Bool = false) -> SettingsStore {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("OmniWMWorkspaceNumberHotkeyTests-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock {
@@ -155,7 +170,7 @@ final class WorkspaceNumberHotkeyTests: XCTestCase {
                 directory: root.appendingPathComponent("state", isDirectory: true),
                 deferSaves: false
             ),
-            autosaveEnabled: false
+            autosaveEnabled: autosaveEnabled
         )
     }
 }

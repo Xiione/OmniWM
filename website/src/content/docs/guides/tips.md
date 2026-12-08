@@ -31,7 +31,7 @@ Drag a tiled window's edge or corner to resize it. Niri and Dwindle adjust the l
 
 Hold `Option + Shift + Mouse Scroll Wheel` (default, configurable) to scroll along the active Niri primary axis: left/right in horizontal orientation or up/down in vertical orientation.
 
-If a smooth mouse wheel needs too much movement to switch columns, expand **Scroll columns** under **Settings → Mouse & Trackpad → Trackpad** and increase **Mouse wheel sensitivity**. The default `1.0x` preserves existing behavior. Higher values speed up window navigation without changing normal scrolling in apps or trackpad sensitivity. The same setting is available as `mouseWheelSensitivity` in the TOML `[gestures]` table.
+If a smooth mouse wheel needs too much movement to switch columns, expand **Scroll columns** under **Settings → Mouse & Trackpad → Trackpad** and increase **Mouse wheel sensitivity**. The default `1.0x` preserves existing behavior. Higher values speed up window navigation without changing normal scrolling in apps or trackpad sensitivity. The same setting is available as `mouseWheelSensitivity` in the `gestures` table.
 
 ## Trackpad gestures
 
@@ -45,6 +45,8 @@ The **Trackpad scroll style** picker under **Settings → Mouse & Trackpad → T
 - **Momentum** — free inertial scrolling with rubber-band edges.
 
 All five gesture assignments appear together in **Trackpad Gestures**. You can select fingers while a gesture is off. If an assignment conflicts, **Set Up…** shows exactly which gestures would turn off and lets you choose before applying. Turning off **Scroll columns** also turns off modifier + mouse-wheel column scrolling.
+
+If a workspace swipe needs too much finger travel, expand **Switch workspaces** and increase **Swipe sensitivity**. The default is **1.0x**. At **2.0x**, once a swipe starts, half the finger travel switches.
 
 ## Move and resize with the trackpad (opt-in)
 

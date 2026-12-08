@@ -62,11 +62,19 @@ final class WorkspaceBarSettings {
         didSet { onChange?() }
     }
 
+    var fillLeftOfNotchWidth = WorkspaceBarSettings.defaults.fillLeftOfNotchWidth {
+        didSet { onChange?() }
+    }
+
     var fullWidth = WorkspaceBarSettings.defaults.fullWidth {
         didSet { onChange?() }
     }
 
     var fullWidthNotchMode = WorkspaceBarSettings.defaults.fullWidthNotchMode {
+        didSet { onChange?() }
+    }
+
+    var fullWidthIgnoresDock = WorkspaceBarSettings.defaults.fullWidthIgnoresDock {
         didSet { onChange?() }
     }
 
@@ -99,6 +107,10 @@ final class WorkspaceBarSettings {
     }
 
     var autoHide = WorkspaceBarSettings.defaults.autoHide {
+        didSet { onChange?() }
+    }
+
+    var edgeReveal = WorkspaceBarSettings.defaults.edgeReveal {
         didSet { onChange?() }
     }
 
@@ -212,8 +224,10 @@ extension WorkspaceBarSettings {
         position = bar.position
         notchMode = bar.notchMode
         notchActiveZoneWidth = min(max(bar.notchActiveZoneWidth, 100), 400)
+        fillLeftOfNotchWidth = bar.fillLeftOfNotchWidth
         fullWidth = bar.fullWidth
         fullWidthNotchMode = bar.fullWidthNotchMode
+        fullWidthIgnoresDock = bar.fullWidthIgnoresDock
         systemStatsButton = bar.systemStatsButton
         deduplicateAppIcons = bar.deduplicateAppIcons
         hideEmptyWorkspaces = bar.hideEmptyWorkspaces
@@ -228,6 +242,7 @@ extension WorkspaceBarSettings {
     func applyAppearance(_ bar: SettingsExport.WorkspaceBar, monitorOverrides: [MonitorBarSettings]) {
         reserveLayoutSpace = bar.reserveLayoutSpace
         autoHide = bar.autoHide
+        edgeReveal = bar.edgeReveal
         autoHideRevealDelayMilliseconds = WorkspaceBarSettings.validatedAutoHideDelayMilliseconds(
             bar.autoHideRevealDelayMilliseconds
         )
@@ -332,15 +347,12 @@ extension WorkspaceBarSettings {
         let position = override?.position ?? self.position
         let fullWidth = override?.fullWidth ?? self.fullWidth
         let fullWidthNotchMode = override?.fullWidthNotchMode ?? self.fullWidthNotchMode
-        let notchMode: WorkspaceBarNotchMode = if !position.usesNotch {
-            .off
-        } else if fullWidth {
-            fullWidthNotchMode == .moveBelowMenuBar ? .moveBelowMenuBar : .off
-        } else if position == .belowMenuBar, (override?.notchMode ?? self.notchMode) == .fillLeftOfNotch {
-            .off
-        } else {
-            override?.notchMode ?? self.notchMode
-        }
+        let notchMode = WorkspaceBarNotchMode.effective(
+            override?.notchMode ?? self.notchMode,
+            position: position,
+            fullWidth: fullWidth,
+            fullWidthNotchMode: fullWidthNotchMode
+        )
         let usesThemeColors = _profileOverride?.usesThemeColors == true
         return ResolvedBarSettings(
             enabled: enabled && (override?.enabled ?? true),
@@ -351,10 +363,13 @@ extension WorkspaceBarSettings {
             excludedBundleIDs: excludedBundleIDs,
             reserveLayoutSpace: override?.reserveLayoutSpace ?? reserveLayoutSpace,
             autoHide: override?.autoHide ?? autoHide,
+            edgeReveal: _profileOverride?.edgeReveal ?? edgeReveal,
             notchMode: notchMode,
             notchActiveZoneWidth: override?.notchActiveZoneWidth ?? notchActiveZoneWidth,
+            fillLeftOfNotchWidth: override?.fillLeftOfNotchWidth ?? _fillLeftOfNotchWidth,
             fullWidth: fullWidth,
             fullWidthNotchMode: fullWidthNotchMode,
+            fullWidthIgnoresDock: override?.fullWidthIgnoresDock ?? fullWidthIgnoresDock,
             systemStatsButton: _profileOverride?.systemStatsButton ?? systemStatsButton,
             position: position,
             windowLevel: override?.windowLevel ?? windowLevel,

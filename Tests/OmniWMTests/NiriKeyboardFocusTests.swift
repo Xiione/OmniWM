@@ -11,13 +11,24 @@ final class NiriKeyboardFocusTests: XCTestCase {
         case activate(pid_t)
         case focus(WindowToken)
         case submittedFocus(WindowToken)
+        case deactivate(WindowToken)
+        case activateSameApp(WindowToken)
         case raise
+    }
+
+    private enum ScrollCoverage {
+        case landing
+        case live
+        case disjoint
+        case below
+        case moves
     }
 
     private final class FocusRecorder {
         var operations: [FocusOperation] = []
         var queuedRaises: [(job: RunLoopJob, completion: @MainActor @Sendable () -> Void)] = []
         var allowsLayoutHiddenRaises: [Bool] = []
+        var coveredByFloat: ((UInt32, Set<UInt32>, CGRect?) -> Bool?)?
         var onFocus: (() -> Void)?
         var heldFocusCompletions: [@MainActor () -> Void]?
     }
@@ -196,6 +207,301 @@ final class NiriKeyboardFocusTests: XCTestCase {
         }
     }
 
+    func testPrimaryNavigationKeepsAnOverlappingFloatInFrontAcrossAppBoundaries() throws {
+        for sharedPid in [false, true] {
+            try withFixture(sharedPid: sharedPid) { fixture in
+                let controller = fixture.controller
+                controller.setFocusFollowsMouse(false)
+                let source = fixture.windows[3].token
+                let target = fixture.windows[2].token
+                let floating = WindowToken(pid: 980_950, windowId: 981_050)
+                _ = controller.workspaceManager.addWindow(
+                    WindowAdmissionTestSupport.axRef(for: floating), pid: floating.pid, windowId: floating.windowId,
+                    to: fixture.workspaceId, mode: .floating
+                )
+                var coverageQueries = 0
+                fixture.recorder.coveredByFloat = { window, candidates, _ in
+                    XCTAssertEqual(window, UInt32(target.windowId))
+                    XCTAssertTrue(candidates.contains(UInt32(floating.windowId)))
+                    coverageQueries += 1
+                    return true
+                }
+                XCTAssertTrue(controller.workspaceManager.confirmManagedFocus(
+                    source, in: fixture.workspaceId, activateWorkspaceOnMonitor: false
+                ))
+                fixture.recorder.operations.removeAll()
+
+                XCTAssertTrue(controller.niriLayoutHandler.focusNeighbor(direction: .left))
+                let request = try XCTUnwrap(controller.intentLedger.activeManagedRequest)
+                XCTAssertEqual(request.token, target)
+                XCTAssertEqual(
+                    fixture.recorder.operations,
+                    sharedPid ? [.deactivate(source)] : [.submittedFocus(target)]
+                )
+                XCTAssertTrue(fixture.recorder.queuedRaises.isEmpty)
+                XCTAssertEqual(coverageQueries, 1)
+
+                controller.axEventHandler.handleIntentExpired(request.requestId)
+                XCTAssertEqual(
+                    fixture.recorder.operations,
+                    sharedPid
+                        ? [.deactivate(source), .activateSameApp(target)]
+                        : [.submittedFocus(target), .focus(target)]
+                )
+                XCTAssertTrue(fixture.recorder.queuedRaises.isEmpty)
+                XCTAssertEqual(coverageQueries, 2)
+            }
+        }
+    }
+
+    func testPrimaryNavigationKeepsAFloatAboveATileScrollingIntoIt() throws {
+        try checkScrollCoverage(.landing, sharedPid: true)
+        try checkScrollCoverage(.landing, sharedPid: false)
+    }
+
+    func testPrimaryNavigationStillChecksTheLiveFrame() throws {
+        try checkScrollCoverage(.live)
+    }
+
+    func testPrimaryNavigationRaisesWhenTheFloatIsDisjointOrBelowTheTile() throws {
+        try checkScrollCoverage(.disjoint)
+        try checkScrollCoverage(.below)
+    }
+
+    func testSameAppHandoffResamplesTheFloatAfterItMoves() throws {
+        try checkScrollCoverage(.moves)
+    }
+
+    private func checkScrollCoverage(_ coverage: ScrollCoverage, sharedPid: Bool = true) throws {
+        try withFixture(selection: 1, sharedPid: sharedPid, halfWidthColumns: true) { fixture in
+            let controller = fixture.controller
+            controller.setFocusFollowsMouse(false)
+            let manager = controller.workspaceManager
+            let monitor = try XCTUnwrap(manager.monitor(for: fixture.workspaceId))
+            let source = fixture.windows[1].token
+            let target = fixture.windows[2]
+            let geometry = controller.niriInteractionGeometry(for: monitor)
+            let area = WorkingAreaContext(
+                workingFrame: geometry.workingFrame, viewFrame: monitor.frame, scale: geometry.scale
+            )
+            @MainActor
+
+            func draw(_ state: ViewportState)
+                -> (frames: [WindowToken: CGRect], hiddenHandles: [WindowToken: HideSide])
+            {
+                fixture.engine.calculateCombinedLayoutUsingPools(
+                    in: fixture.workspaceId,
+                    monitor: monitor,
+                    gaps: LayoutGaps(horizontal: geometry.innerGap, vertical: geometry.innerGap),
+                    state: state,
+                    workingArea: area,
+                    isSettled: true
+                )
+            }
+
+            var settledState = fixture.state
+            manager.withEngineMutationScope {
+                fixture.engine.ensureSelectionVisible(
+                    node: target,
+                    context: .init(
+                        workspaceId: fixture.workspaceId, motion: .disabled,
+                        workingFrame: geometry.workingFrame, gaps: geometry.innerGap, orientation: .horizontal
+                    ),
+                    state: &settledState
+                )
+            }
+            settledState.selectedNodeId = target.id
+            let landing = try XCTUnwrap(draw(settledState).frames[target.token])
+            let initialDraw = draw(fixture.state)
+            let live = try XCTUnwrap(initialDraw.frames[target.token])
+            let parkedSide = try XCTUnwrap(initialDraw.hiddenHandles[target.token])
+            let firstTile = try XCTUnwrap(initialDraw.frames[fixture.windows[0].token])
+            XCTAssertTrue(geometry.workingFrame.contains(landing.center))
+            XCTAssertFalse(live.intersects(landing))
+            manager.setHiddenState(
+                HiddenState(
+                    proportionalPosition: .zero,
+                    referenceMonitorId: monitor.id,
+                    reason: .layoutTransient(parkedSide)
+                ),
+                for: target.token
+            )
+
+            let floating = WindowToken(pid: 980_950, windowId: 981_050)
+            _ = manager.addWindow(
+                WindowAdmissionTestSupport.axRef(for: floating), pid: floating.pid, windowId: floating.windowId,
+                to: fixture.workspaceId, mode: .floating
+            )
+            let floatingId = UInt32(floating.windowId)
+            let disjoint = floatFrame(inside: firstTile)
+            XCTAssertFalse(disjoint.intersects(live))
+            XCTAssertFalse(disjoint.intersects(landing))
+            var currentFloatFrame = switch coverage {
+            case .live: floatFrame(inside: live)
+            case .disjoint: disjoint
+            case .landing,
+                 .below,
+                 .moves: floatFrame(inside: landing)
+            }
+            let targetRow = windowOrderInfo(id: UInt32(target.token.windowId), frame: live, monitor: monitor)
+            var landingSamples: [CGRect?] = []
+            fixture.recorder.coveredByFloat = { windowId, candidates, frame in
+                let floatRow = self.windowOrderInfo(id: floatingId, frame: currentFloatFrame, monitor: monitor)
+                let rows = coverage == .below ? [targetRow, floatRow] : [floatRow, targetRow]
+                XCTAssertEqual(windowId, UInt32(target.token.windowId))
+                XCTAssertEqual(candidates, [floatingId])
+                landingSamples.append(frame)
+                return SkyLight.hasOverlappingWindowsAbove(
+                    windowId,
+                    among: candidates,
+                    landingFrame: frame.map { self.windowServerRect($0, monitor: monitor) },
+                    in: rows
+                )
+            }
+            XCTAssertTrue(manager.confirmManagedFocus(
+                source,
+                in: fixture.workspaceId,
+                activateWorkspaceOnMonitor: false
+            ))
+            fixture.recorder.operations.removeAll()
+
+            XCTAssertTrue(controller.niriLayoutHandler.focusNeighbor(direction: .right))
+
+            let request = try XCTUnwrap(controller.intentLedger.activeManagedRequest)
+            XCTAssertEqual(request.token, target.token)
+            XCTAssertEqual(fixture.state.selectedNodeId, target.id)
+            XCTAssertEqual(fixture.state.viewOffset, settledState.viewOffset)
+            XCTAssertTrue(manager.animationDriver.hasMotion(in: fixture.workspaceId))
+            XCTAssertNotNil(controller.layoutRefreshController.layoutState.pendingRefresh)
+            XCTAssertEqual(landingSamples, [landing])
+            if coverage == .disjoint || coverage == .below {
+                XCTAssertEqual(fixture.recorder.operations, [.submittedFocus(target.token)])
+                XCTAssertFalse(try XCTUnwrap(fixture.recorder.queuedRaises.first).job.isCancelled)
+                XCTAssertEqual(fixture.recorder.queuedRaises.count, 1)
+                return
+            }
+
+            let firstFocus: FocusOperation = sharedPid ? .deactivate(source) : .submittedFocus(target.token)
+            XCTAssertEqual(fixture.recorder.operations, [firstFocus])
+            XCTAssertTrue(fixture.recorder.queuedRaises.isEmpty)
+            if coverage == .moves { currentFloatFrame = disjoint }
+
+            controller.axEventHandler.handleIntentExpired(request.requestId)
+
+            XCTAssertEqual(landingSamples, [landing, landing])
+            let completed: [FocusOperation] = if coverage == .moves {
+                [.activate(target.token.pid), .activateSameApp(target.token), .raise]
+            } else if sharedPid {
+                [.activateSameApp(target.token)]
+            } else {
+                [.focus(target.token)]
+            }
+            XCTAssertEqual(fixture.recorder.operations, [firstFocus] + completed)
+            XCTAssertTrue(fixture.recorder.queuedRaises.isEmpty)
+        }
+    }
+
+    private func floatFrame(inside tile: CGRect) -> CGRect {
+        let width = tile.width / 2
+        let height = tile.height / 4
+        return CGRect(x: tile.midX - width / 2, y: tile.minY + height / 2, width: width, height: height)
+    }
+
+    private func windowOrderInfo(id: UInt32, frame: CGRect, monitor: Monitor) -> [String: Any] {
+        [
+            kCGWindowNumber as String: id,
+            kCGWindowBounds as String: windowServerRect(frame, monitor: monitor).dictionaryRepresentation
+        ]
+    }
+
+    private func windowServerRect(_ rect: CGRect, monitor: Monitor) -> CGRect {
+        CGRect(x: rect.minX, y: monitor.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    func testPrimaryNavigationWithoutTheDirectionalCommandKeepsCoveredCrossAppFocusOnTheMainThread() throws {
+        try withFixture { fixture in
+            let controller = fixture.controller
+            controller.setFocusFollowsMouse(false)
+            let source = fixture.windows[3].token
+            let target = fixture.windows[2].token
+            addCoveringFloat(to: fixture)
+            XCTAssertTrue(controller.workspaceManager.confirmManagedFocus(
+                source, in: fixture.workspaceId, activateWorkspaceOnMonitor: false
+            ))
+            var state = fixture.state
+            state.selectedNodeId = fixture.windows[2].id
+            controller.workspaceManager.updateNiriViewportState(state, for: fixture.workspaceId)
+            fixture.recorder.operations.removeAll()
+
+            controller.niriLayoutHandler.focusSelectedWindowAndRequestRelayout(
+                in: fixture.workspaceId, raisesWindow: false, defersRetryRaise: true
+            )
+
+            let request = try XCTUnwrap(controller.intentLedger.activeManagedRequest)
+            XCTAssertEqual(request.token, target)
+            XCTAssertEqual(request.origin, .primaryNavigation)
+            XCTAssertEqual(fixture.recorder.operations, [.focus(target)])
+        }
+    }
+
+    func testDirectionalNavigationWithoutAKnownSourceKeepsCoveredFocusOnTheMainThread() throws {
+        try withFixture { fixture in
+            let controller = fixture.controller
+            controller.setFocusFollowsMouse(false)
+            let target = fixture.windows[2].token
+            addCoveringFloat(to: fixture)
+            XCTAssertNil(controller.workspaceManager.renderableFocusToken)
+            fixture.recorder.operations.removeAll()
+
+            XCTAssertTrue(controller.niriLayoutHandler.focusNeighbor(direction: .left))
+
+            let request = try XCTUnwrap(controller.intentLedger.activeManagedRequest)
+            XCTAssertEqual(request.token, target)
+            XCTAssertEqual(request.origin, .primaryNavigation)
+            XCTAssertEqual(fixture.recorder.operations, [.focus(target)])
+        }
+    }
+
+    private func addCoveringFloat(to fixture: Fixture) {
+        let floating = WindowToken(pid: 980_950, windowId: 981_050)
+        _ = fixture.controller.workspaceManager.addWindow(
+            WindowAdmissionTestSupport.axRef(for: floating), pid: floating.pid, windowId: floating.windowId,
+            to: fixture.workspaceId, mode: .floating
+        )
+        fixture.recorder.coveredByFloat = { _, candidates, _ in candidates.contains(UInt32(floating.windowId)) }
+    }
+
+    func testPrimaryNavigationRetryUsesOneCoverageSampleForFocusAndWorkerRaise() throws {
+        try withFixture { fixture in
+            let controller = fixture.controller
+            let source = fixture.windows[3].token
+            let target = fixture.windows[2].token
+            let floating = WindowToken(pid: 980_950, windowId: 981_050)
+            _ = controller.workspaceManager.addWindow(
+                WindowAdmissionTestSupport.axRef(for: floating), pid: floating.pid, windowId: floating.windowId,
+                to: fixture.workspaceId, mode: .floating
+            )
+            var coverageQueries = 0
+            fixture.recorder.coveredByFloat = { _, _, _ in
+                coverageQueries += 1
+                return coverageQueries > 2
+            }
+            XCTAssertTrue(controller.workspaceManager.confirmManagedFocus(
+                source, in: fixture.workspaceId, activateWorkspaceOnMonitor: false
+            ))
+            fixture.recorder.operations.removeAll()
+
+            XCTAssertTrue(controller.niriLayoutHandler.focusNeighbor(direction: .left))
+            let request = try XCTUnwrap(controller.intentLedger.activeManagedRequest)
+            XCTAssertEqual(coverageQueries, 1)
+
+            controller.axEventHandler.handleIntentExpired(request.requestId)
+            XCTAssertEqual(coverageQueries, 2)
+            XCTAssertEqual(fixture.recorder.operations, [.submittedFocus(target), .submittedFocus(target)])
+            XCTAssertEqual(fixture.recorder.queuedRaises.count, 1)
+        }
+    }
+
     func testOnlyVerticalParkedFocusAllowsLayoutHiddenWorkerRaise() throws {
         let hiddenReasons: [HiddenReason?] = [
             nil, .layoutTransient(AxisHideEdge.maximum.encodedHideSide),
@@ -351,6 +657,33 @@ final class NiriKeyboardFocusTests: XCTestCase {
         }
     }
 
+    func testFocusingAnOffscreenNeighborOfVisibleFullscreenQueuesItsRaise() throws {
+        for isParked in [false, true] {
+            try withFixture { fixture in
+                try prepareFullscreenOverlap(fixture, fullscreenIndex: 3)
+                let target = fixture.windows[2]
+                let shown = try XCTUnwrap(target.renderedFrame)
+                let monitor = try XCTUnwrap(fixture.controller.workspaceManager.monitor(for: fixture.workspaceId))
+                target.renderedFrame = shown.offsetBy(dx: monitor.frame.minX - shown.maxX, dy: 0)
+                if isParked {
+                    fixture.controller.workspaceManager.setHiddenState(
+                        HiddenState(
+                            proportionalPosition: .zero,
+                            referenceMonitorId: nil,
+                            reason: .layoutTransient(.left)
+                        ),
+                        for: target.token
+                    )
+                }
+
+                XCTAssertTrue(fixture.controller.niriLayoutHandler.focusNeighbor(direction: .left))
+
+                XCTAssertEqual(fixture.recorder.operations, [.submittedFocus(target.token)])
+                XCTAssertEqual(fixture.recorder.allowsLayoutHiddenRaises, [isParked])
+            }
+        }
+    }
+
     func testPrimaryNavigationIgnoresOffscreenFullscreen() throws {
         try withFixture { fixture in
             try prepareFullscreenOverlap(fixture, fullscreenIndex: 0)
@@ -490,6 +823,7 @@ final class NiriKeyboardFocusTests: XCTestCase {
         selection: Int = 3,
         orientation: Monitor.Orientation = .horizontal,
         sharedPid: Bool = false,
+        halfWidthColumns: Bool = false,
         _ body: (Fixture) throws -> Void
     ) throws {
         let recorder = FocusRecorder()
@@ -512,7 +846,16 @@ final class NiriKeyboardFocusTests: XCTestCase {
                         work()
                     }
                 },
+                deactivateSameAppWindow: { pid, windowId in
+                    recorder.operations.append(.deactivate(WindowToken(pid: pid, windowId: Int(windowId))))
+                    return true
+                },
+                activateAndFocusSameAppWindow: { pid, windowId, _ in
+                    recorder.operations.append(.activateSameApp(WindowToken(pid: pid, windowId: Int(windowId))))
+                    return true
+                },
                 raiseWindow: { _ in recorder.operations.append(.raise) },
+                hasOverlappingWindowsAbove: { recorder.coveredByFloat?($0, $1, $2) },
                 enqueueRetryRaise: { _, _, job, allowsLayoutHiddenWindow, completion in
                     recorder.allowsLayoutHiddenRaises.append(allowsLayoutHiddenWindow)
                     recorder.queuedRaises.append((job, completion))
@@ -541,7 +884,22 @@ final class NiriKeyboardFocusTests: XCTestCase {
             ),
             for: monitor
         )
-        controller.workspaceManager.applyMonitorConfigurationChange([monitor])
+        let monitors: [Monitor] = if halfWidthColumns {
+            [
+                monitor,
+                Monitor(
+                    id: .init(displayId: monitor.displayId + 1),
+                    displayId: monitor.displayId + 1,
+                    frame: monitor.frame.offsetBy(dx: monitor.frame.width, dy: 0),
+                    visibleFrame: monitor.visibleFrame.offsetBy(dx: monitor.frame.width, dy: 0),
+                    hasNotch: false,
+                    name: "Adjacent Display"
+                )
+            ]
+        } else {
+            [monitor]
+        }
+        controller.workspaceManager.applyMonitorConfigurationChange(monitors)
         let workspaceId = try XCTUnwrap(controller.workspaceManager.workspaceId(for: "1", createIfMissing: true))
         controller.workspaceManager.assignWorkspaceToMonitor(workspaceId, monitorId: monitor.id)
         _ = controller.workspaceManager.setActiveWorkspace(workspaceId, on: monitor.id)
@@ -549,7 +907,11 @@ final class NiriKeyboardFocusTests: XCTestCase {
         controller.niriLayoutHandler.enableNiriLayout()
         let engine = try XCTUnwrap(controller.niriEngine)
         var windows: [NiriWindow] = []
-        for index in 0 ..< 4 {
+        let geometry = controller.niriInteractionGeometry(for: monitor)
+        let widths: [CGFloat] = halfWidthColumns
+            ? Array(repeating: (geometry.workingFrame.width - geometry.innerGap) / 2, count: 3)
+            : [834, 1_010, 938, 834]
+        for index in widths.indices {
             let token = WindowToken(
                 pid: sharedPid ? 980_900 : 980_900 + pid_t(index),
                 windowId: 981_000 + index
@@ -557,31 +919,33 @@ final class NiriKeyboardFocusTests: XCTestCase {
             _ = WindowAdmissionTestSupport.track(token, in: workspaceId, controller: controller)
             windows.append(engine.addWindow(token: token, to: workspaceId, afterSelection: windows.last?.id))
         }
-        for (column, width) in zip(engine.columns(in: workspaceId), [834, 1_010, 938, 834]) {
-            column.width = .fixed(CGFloat(width))
-            column.cachedWidth = CGFloat(width)
+        for (column, width) in zip(engine.columns(in: workspaceId), widths) {
+            column.width = .fixed(width)
+            column.cachedWidth = width
         }
-        let gap = controller.innerGap(for: monitor)
+        let gap = geometry.innerGap
         let position = engine.columns(in: workspaceId).prefix(selection).reduce(CGFloat.zero) {
             $0 + $1.cachedWidth + gap
         }
         let state = ViewportState(
             activeColumnIndex: selection,
-            viewOffset: 1_800 - position,
+            viewOffset: (halfWidthColumns ? 0 : 1_800) - position,
             selectedNodeId: windows[selection].id
         )
         controller.workspaceManager.updateNiriViewportState(state, for: workspaceId)
-        var pending = state
-        pending.springOffset(to: state.viewOffset)
-        let startingOffset = 900 - position
-        var previous = state
-        previous.viewOffset = startingOffset
-        controller.workspaceManager.animationDriver.reconcileViewportCommit(
-            workspaceId: workspaceId,
-            previous: previous,
-            next: state,
-            transition: pending.offsetTransition
-        )
+        if !halfWidthColumns {
+            var pending = state
+            pending.springOffset(to: state.viewOffset)
+            let startingOffset = 900 - position
+            var previous = state
+            previous.viewOffset = startingOffset
+            controller.workspaceManager.animationDriver.reconcileViewportCommit(
+                workspaceId: workspaceId,
+                previous: previous,
+                next: state,
+                transition: pending.offsetTransition
+            )
+        }
 
         controller.layoutRefreshController.layoutState.activeRefreshTask?.cancel()
         let blocker = Task { @MainActor in }

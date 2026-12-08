@@ -3,6 +3,7 @@
 
 import Carbon
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 enum HotkeyVisibility: String {
@@ -120,7 +121,8 @@ enum ActionCatalog {
             HotkeyBinding(
                 id: spec.id,
                 command: spec.command,
-                binding: spec.defaultBinding
+                trigger: spec.command.isPresentationLocal
+                    ? .presentationDefault : .chord(spec.defaultBinding)
             )
         }
     }
@@ -189,13 +191,16 @@ enum ActionCatalog {
         appendContainerSpanBindings(&specs)
         appendSpanAdjustmentBindings(&specs)
         appendSplitStructureBindings(&specs)
+        appendVisibleContainerBindings(&specs)
         appendAxisResizeBindings(&specs)
         appendFocusedResizeBindings(&specs)
+        appendDirectionalResizeBindings(&specs)
         appendPreselectionBindings(&specs)
         specs.append(contentsOf: IPCMediaCommand.allCases.map { $0.actionSpec() })
         specs.append(contentsOf: IPCKeyboardModeCommand.allCases.map { $0.actionSpec() })
         appendShellAppBindings(&specs)
         appendLayoutHistoryBindings(&specs)
+        appendLocalShortcutBindings(&specs)
         appendPresentationBindings(&specs)
 
         return specs
@@ -232,7 +237,11 @@ enum ActionCatalog {
         case .moveColumn(.up),
              .moveColumn(.down):
             .dwindle
-        case .focus,
+        case .configFunction,
+             .namedKeyMode,
+             .runProgram,
+             .showNotice,
+             .focus,
              .move,
              .moveColumn(.left),
              .moveColumn(.right),
@@ -240,12 +249,18 @@ enum ActionCatalog {
              .fullscreen,
              .openCommandPalette,
              .openCommandPaletteMode,
+             .paletteShortcut,
+             .overviewShortcut,
+             .windowSwitcher,
              .raiseAllFloatingWindows,
              .toggleFloatingFocus,
              .rescueOffscreenWindows,
              .windowState,
              .openMenuAnywhere,
+             .openSettings,
+             .openWelcome,
              .windowMark,
+             .renameWorkspace,
              .presentation,
              .media,
              .keyboardMode,
@@ -254,34 +269,36 @@ enum ActionCatalog {
              .shellAppNewWindow,
              .openApp:
             .shared
-        case let .focusNavigation(action):
-            action.compatibility
-        case let .windowMovement(action):
-            action.compatibility
-        case let .column(action):
-            action.compatibility
-        case let .workspace(action):
-            action.compatibility
-        case let .sizing(action):
-            action.compatibility
-        case let .dwindle(action):
-            action.compatibility
-        case let .scratchpad(action):
-            action.compatibility
+        case let .focusNavigation(action): action.compatibility
+        case let .windowMovement(action): action.compatibility
+        case let .column(action): action.compatibility
+        case let .workspace(action): action.compatibility
+        case let .sizing(action): action.compatibility
+        case let .dwindle(action): action.compatibility
+        case let .scratchpad(action): action.compatibility
         }
     }
 
+    private static let openPaletteTitle = LocalizedStringResource(
+        "command.palette.toggle", defaultValue: "Toggle Command Palette", table: "Commands", bundle: .omniWM
+    )
+
     private static func titleResource(for command: HotkeyCommand) -> LocalizedStringResource {
         switch command {
+        case .configFunction,
+             .namedKeyMode,
+             .runProgram,
+             .showNotice: LocalizedStringResource("Script Shortcuts", bundle: .omniWM)
         case let .focus(direction): focusTitle(direction)
         case let .move(direction): moveTitle(direction)
         case let .monitorFocus(command): command.actionDisplayName()
         case let .fullscreen(command): command.actionDisplayName()
         case let .moveColumn(direction): moveContainerTitle(direction)
-        case .openCommandPalette: LocalizedStringResource(
-                "command.palette.toggle", defaultValue: "Toggle Command Palette", table: "Commands", bundle: .omniWM
-            )
+        case .openCommandPalette: openPaletteTitle
         case let .openCommandPaletteMode(mode): mode.actionDisplayName()
+        case let .paletteShortcut(shortcut): shortcut.title
+        case let .overviewShortcut(shortcut): shortcut.title
+        case .windowSwitcher: LocalizedStringResource("Window Switcher", bundle: .omniWM)
         case .raiseAllFloatingWindows: LocalizedStringResource(
                 "command.floating.raiseAll", defaultValue: "Raise All Floating Windows", table: "Commands",
                 bundle: .omniWM
@@ -295,10 +312,11 @@ enum ActionCatalog {
                 table: "Commands", bundle: .omniWM
             )
         case let .windowState(command): command.actionDisplayName()
-        case .openMenuAnywhere: LocalizedStringResource(
-                "command.menu.openAnywhere", defaultValue: "Open Menu Anywhere", table: "Commands", bundle: .omniWM
-            )
+        case .openMenuAnywhere: openMenuAnywhereTitle
+        case .openWelcome: openWelcomeTitle
+        case .openSettings: openSettingsTitle
         case let .windowMark(action): action.actionDisplayName()
+        case .renameWorkspace: renameWorkspaceTitle
         case let .presentation(command): command.actionDisplayName()
         case let .media(command): command.actionDisplayName()
         case let .keyboardMode(command): command.actionDisplayName()
@@ -307,10 +325,7 @@ enum ActionCatalog {
             )
         case .shellAppOpen: shellAppExampleTitle
         case .shellAppNewWindow: shellAppNewWindowExampleTitle
-        case let .openApp(bundleID): LocalizedStringResource(
-                "command.app.open", defaultValue: "Open \(appDisplayName(bundleID: bundleID))", table: "Commands",
-                bundle: .omniWM
-            )
+        case let .openApp(bundleID): openAppTitle(bundleID: bundleID)
         case let .focusNavigation(action): action.actionDisplayName()
         case let .windowMovement(action): action.actionDisplayName()
         case let .column(action): action.actionDisplayName()

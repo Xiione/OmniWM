@@ -61,6 +61,9 @@ import QuartzCore
     var closingAnimationIdsByObjectId: [ObjectIdentifier: UUID] = [:]
     var lastSubmittedClosingFramesByAnimationId: [UUID: CGRect] = [:]
     var nativeFullscreenRestoredFrameApplyTokens: Set<WindowToken> = []
+    var steamBootstrapForPID = SteamUpdaterWindow.bootstrap(for:)
+    var steamUpdaterWindow: SteamUpdaterWindow?
+    var pendingSteamUpdaterRestoration: (updater: SteamUpdaterWindow, task: Task<Void, Never>?)?
 
     var fastFrameProvider: (WindowToken, AXWindowRef) -> CGRect? = { _, axRef in
         AXWindowService.framePreferFast(axRef)
@@ -71,8 +74,9 @@ import QuartzCore
     }
 
     var windowBoundsProvider: ([UInt32]) -> [UInt32: CGRect] = { SkyLight.shared.getWindowBounds($0) }
+    var parkFrameRegistrationsAvailableForTesting: Bool?
 
-    func primeFrames(for targets: [HideTarget], skipping isKnown: (WindowState) -> Bool) {
+    func primeFrames(for targets: [HideTarget], skipping isKnown: (HideTarget) -> Bool) {
         activeFrameContext?.prime(targets, skipping: isKnown, using: windowBoundsProvider)
     }
 
@@ -109,6 +113,7 @@ import QuartzCore
     }
 
     func resetState() {
+        retireSteamUpdaterWindow()
         workspaceSwipe.cancelAll(reason: "reset")
         let discardedScratchpadIndices = revealGroups.indices()
         layoutState.activeRefreshTask?.cancel()

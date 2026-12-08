@@ -22,8 +22,14 @@ extension WMController {
         case .border,
              .layoutEdge:
             surfaceReconciler.noteBorderChanged()
+        case .bars:
+            surfaceReconciler.noteInvalidation(.bars)
         }
         let changeSet = focusNotificationDispatcher.notifyFocusChangesIfNeeded()
+        let selectionChanged = changeSet.workspaceChanged || changeSet.monitorChanged
+        if selectionChanged {
+            deferredNativeFullscreenFocus = nil
+        }
         if statusBarRefreshIsEnabled {
             refreshStatusBar()
         }
@@ -32,7 +38,7 @@ extension WMController {
                 if changeSet.focusChanged {
                     await ipcApplicationBridge.publishEvent(.focus)
                 }
-                if changeSet.workspaceChanged || changeSet.monitorChanged {
+                if selectionChanged {
                     await ipcApplicationBridge.publishEvent(.activeWorkspace)
                 }
                 if changeSet.monitorChanged {

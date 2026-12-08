@@ -5,8 +5,10 @@ import Observation
 import SwiftUI
 
 enum StatusMenuKeyboardPolicy {
+    private static let shortcutModifiers: EventModifiers = [.command, .control, .option, .shift]
+
     static func acceptsModifiers(_ modifiers: EventModifiers, allowingShift: Bool = false) -> Bool {
-        modifiers.subtracting(allowingShift ? .shift : []).isEmpty
+        modifiers.isDisjoint(with: shortcutModifiers.subtracting(allowingShift ? .shift : []))
     }
 }
 
@@ -48,8 +50,18 @@ enum StatusMenuPage: CaseIterable, Hashable, Sendable {
 @Observable
 final class StatusMenuPresentation {
     var expandedPage: StatusMenuPage?
+    var highlightedBranch: StatusMenuPage?
     var rootFocusRequest: StatusMenuPage?
     var rootFocusGeneration = 0
+    var showsFocusRing = false
+
+    func showsBranchHighlight(_ page: StatusMenuPage) -> Bool {
+        highlightedBranch == page
+    }
+
+    func noteKeyboardUse() {
+        if !showsFocusRing { showsFocusRing = true }
+    }
 }
 
 enum StatusMenuFocusItem: Hashable, Sendable {
@@ -66,9 +78,30 @@ struct StatusMenuControlHoverAction: Sendable {
     }
 }
 
+struct StatusMenuKeyboardUseAction: Sendable {
+    let handler: @MainActor () -> Void
+
+    @MainActor
+    func callAsFunction() {
+        handler()
+    }
+}
+
+struct StatusMenuHoverFocusAction: Sendable {
+    let handler: @MainActor (StatusMenuFocusItem) -> Void
+
+    @MainActor
+    func callAsFunction(_ item: StatusMenuFocusItem) {
+        handler(item)
+    }
+}
+
 extension EnvironmentValues {
     @Entry var statusMenuFocus: FocusState<StatusMenuFocusItem?>.Binding?
+    @Entry var statusMenuFocusHoveredItem = StatusMenuHoverFocusAction(handler: { _ in })
     @Entry var statusMenuControlHover = StatusMenuControlHoverAction(handler: { _ in })
+    @Entry var statusMenuShowsFocusRing = false
+    @Entry var statusMenuKeyboardUse = StatusMenuKeyboardUseAction(handler: {})
 }
 
 struct StatusMenuFocusOrder: PreferenceKey {
@@ -81,9 +114,11 @@ struct StatusMenuFocusOrder: PreferenceKey {
 
 struct StatusMenuFocusModifier: ViewModifier {
     let item: StatusMenuFocusItem
+    let onHover: (Bool) -> Void
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.statusMenuFocus) private var focus
+    @Environment(\.statusMenuFocusHoveredItem) private var focusHoveredItem
 
     func body(content: Content) -> some View {
         Group {
@@ -94,6 +129,12 @@ struct StatusMenuFocusModifier: ViewModifier {
             }
         }
         .preference(key: StatusMenuFocusOrder.self, value: isEnabled ? [item] : [])
+        .onHover { hovered in
+            onHover(hovered)
+            if hovered, isEnabled {
+                focusHoveredItem(item)
+            }
+        }
     }
 }
 
@@ -105,6 +146,7 @@ struct StatusMenuPanelView: View {
     let onHoverSubmenu: (StatusMenuPage?, Bool) -> Void
     let onSubmenuRowFrame: (StatusMenuPage, CGRect) -> Void
     let onSubmenuEnter: () -> Void
+    let onFocusPanel: () -> Void
     let onCloseSubmenu: () -> Void
     let onContentSizeChange: (CGSize) -> Void
 
@@ -130,7 +172,8 @@ struct StatusMenuPanelView: View {
                             label: destination.title,
                             showChevron: true,
                             dismissesMenu: false,
-                            isExpanded: presentation.expandedPage == destination
+                            isExpanded: presentation.expandedPage == destination,
+                            isBranchHighlighted: presentation.showsBranchHighlight(destination)
                         ) {
                             onOpenSubmenu(destination, true)
                         }
@@ -150,24 +193,34 @@ struct StatusMenuPanelView: View {
                 pageContent
             }
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, statusMenuVerticalInset)
         .padding(.horizontal, statusMenuScrollGutter)
         .frame(width: statusMenuWidth)
         .fixedSize(horizontal: false, vertical: true)
         .coordinateSpace(name: StatusMenuPage.root)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
             if reduceTransparency {
                 shape.fill(Color(nsColor: .windowBackgroundColor))
             } else {
-                shape.fill(.regularMaterial)
+                Color.clear.glassEffect(.regular, in: shape)
             }
-            shape.strokeBorder(
-                Color.primary.opacity(colorSchemeContrast == .increased ? 0.45 : 0.16),
-                lineWidth: colorSchemeContrast == .increased ? 1 : 0.5
-            )
+            if reduceTransparency || colorSchemeContrast == .increased {
+                shape.strokeBorder(
+                    Color.primary.opacity(colorSchemeContrast == .increased ? 0.45 : 0.16),
+                    lineWidth: colorSchemeContrast == .increased ? 1 : 0.5
+                )
+            }
         }
         .environment(\.statusMenuFocus, $focusedItem)
+        .environment(\.statusMenuFocusHoveredItem, StatusMenuHoverFocusAction { item in
+            onFocusPanel()
+            focusedItem = item
+        })
+        .environment(\.statusMenuShowsFocusRing, presentation.showsFocusRing)
+        .environment(\.statusMenuKeyboardUse, StatusMenuKeyboardUseAction { [presentation] in
+            presentation.noteKeyboardUse()
+        })
         .environment(\.statusMenuControlHover, StatusMenuControlHoverAction { hovered in
             if page == .root {
                 onHoverSubmenu(nil, hovered)
@@ -198,6 +251,7 @@ struct StatusMenuPanelView: View {
         .onKeyPress(keys: [.tab, .upArrow, .downArrow, .leftArrow, .rightArrow]) { press in
             guard StatusMenuKeyboardPolicy.acceptsModifiers(press.modifiers, allowingShift: press.key == .tab)
             else { return .ignored }
+            presentation.noteKeyboardUse()
             if press.key == .leftArrow {
                 guard page != .root else { return .ignored }
                 onCloseSubmenu()

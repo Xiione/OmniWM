@@ -13,10 +13,10 @@ struct SettingsView: View {
     @State private var refreshError: String?
 
     var body: some View {
-        HStack(spacing: 0) {
+        NavigationSplitView {
             SettingsSidebar(navigation: navigation, diagnosticsIssueCount: controller.diagnosticsIssues.count)
-                .frame(width: 220)
-            Divider()
+                .navigationSplitViewColumnWidth(220)
+        } detail: {
             SettingsDetailView(
                 settings: settings, controller: controller,
                 windowCornerPreferences: windowCornerPreferences,
@@ -24,6 +24,8 @@ struct SettingsView: View {
             )
         }
         .environment(navigation)
+        .environment(settings)
+        .modifier(SettingsFormulaSheet(settings: settings))
         .frame(minWidth: 760, minHeight: 560)
         .confirmationDialog("Discard unsaved changes?", isPresented: Binding(
             get: { navigation.pendingRoute != nil },

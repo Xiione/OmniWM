@@ -5,6 +5,9 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+#if OMNIWM_SCRIPT_ARC_AUDIT
+    import ScriptARCCounters
+#endif
 
 extension AXManager {
     func applyFramesParallel(
@@ -124,6 +127,9 @@ extension AXManager {
         }
 
         for (pid, appFrames) in requestsByPID {
+            #if OMNIWM_SCRIPT_ARC_AUDIT
+                if script_arc_placement_frame_mailbox(UInt32(appFrames.count), true) { continue }
+            #endif
             guard let context = AppAXContextRegistry.contexts[pid] else {
                 handleParkFrameApplyResults(
                     appFrames.map {
@@ -145,6 +151,7 @@ extension AXManager {
                 )
                 continue
             }
+            noteBorderFrameWrites(appFrames, pid: pid)
             context.setParkFramesBatch(appFrames) { [weak self] results in
                 self?.handleParkFrameApplyResults(results)
             }

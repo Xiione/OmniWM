@@ -70,22 +70,19 @@ extension CommandPaletteController {
         data.width = Double(size.width)
         data.height = Double(size.height)
         data.mode = selectedMode.rawValue
-        let header = shellHeader()
-        data.modes = header.modes
-        data.placeholder = header.placeholder
         data.query = searchText
         data.feedback = actionFeedbackText
         data.unified = isUnifiedSearch
-        data.browseModes = isExpanded && !isUnifiedSearch
-        if isUnifiedSearch {
-            data.modes = []
+        data.browseModes = isExpanded && !data.unified
+        if data.unified {
             data.placeholder = Self.shellSearchPlaceholder
-        }
-        guard isVisible else { return data }
-        if isUnifiedSearch {
-            unifiedRows(into: &data, limit: Float(size.height))
+            if data.open { unifiedRows(into: &data, limit: Float(size.height)) }
             return data
         }
+        let header = shellHeader()
+        data.modes = header.modes
+        data.placeholder = header.placeholder
+        guard data.open else { return data }
         data.actions = header.actions
         fillShellRows(into: &data, size: size)
         if data.rows.isEmpty, data.state == "results" {
@@ -132,24 +129,29 @@ extension CommandPaletteController {
 
     private func shellHeader() -> CommandPaletteShellHeader {
         let menuAvailable = isMenuModeAvailable
-        if let cached = shellHeaderCache, cached.mode == selectedMode, cached.menuAvailable == menuAvailable {
+        let enabled = enabledModes
+        if let cached = shellHeaderCache, cached.mode == selectedMode,
+           cached.menuAvailable == menuAvailable, cached.enabledModes == enabled
+        {
             return cached
         }
         let header = CommandPaletteShellHeader(
             mode: selectedMode,
             menuAvailable: menuAvailable,
-            modes: CommandPaletteMode.allCases.map { mode in
-                ShellCommandPaletteData.Mode(
+            enabledModes: enabled,
+            modes: enabled.map { mode in
+                let hint = CommandPalettePresentation.modeHint(for: mode, shortcuts: shortcuts)
+                return ShellCommandPaletteData.Mode(
                     id: mode.rawValue,
-                    title: mode.localizedDisplayName,
+                    title: hint.title,
                     symbol: mode.symbolName,
-                    shortcut: CommandPalettePresentation.modeHint(for: mode).shortcut,
+                    shortcut: hint.shortcut,
                     selected: mode == selectedMode,
                     enabled: mode != .menu || menuAvailable
                 )
             },
             placeholder: CommandPalettePresentation.searchPlaceholder(for: selectedMode),
-            actions: selectedMode == .windows ? Self.windowActions : []
+            actions: selectedMode == .windows ? windowActions : []
         )
         shellHeaderCache = header
         return header
@@ -173,7 +175,9 @@ extension CommandPaletteController {
             if index == selectedIndex {
                 row.selected = true
                 if summonAvailable, allowsWindowAlternateAction(item) {
-                    let hint = CommandPalettePresentation.selectedWindowHint(isSummonRightAvailable: true)
+                    let hint = CommandPalettePresentation.selectedWindowHint(
+                        isSummonRightAvailable: true, shortcuts: shortcuts
+                    )
                     row.hint = hint?.title
                     row.hintShortcut = hint?.shortcut
                 }
@@ -297,19 +301,19 @@ extension CommandPaletteController {
         )
     }
 
-    private static var windowActions: [ShellCommandPaletteData.Action] {
+    private var windowActions: [ShellCommandPaletteData.Action] {
         [
             ShellCommandPaletteData.Action(
                 id: "mark set",
                 title: String(localized: "Mark selected window…"),
                 symbol: "tag",
-                shortcut: CommandPalettePresentation.setMarkShortcut
+                shortcut: shortcuts.paletteLabel(for: .setMark)
             ),
             ShellCommandPaletteData.Action(
                 id: "mark remove",
                 title: String(localized: "Remove mark…"),
                 symbol: "tag.slash",
-                shortcut: CommandPalettePresentation.removeMarkShortcut
+                shortcut: shortcuts.paletteLabel(for: .removeMark)
             )
         ]
     }
@@ -343,20 +347,23 @@ extension CommandPaletteController {
         shellObservationGeneration &+= 1
         let generation = shellObservationGeneration
         guard let shell = presentation.shell, isVisible else { return }
-        let size = presentation.shellLayoutSize(expanded: isExpanded)
         let data = withObservationTracking {
-            shellData(size: size)
+            sessionModesEnabled ? shellData(size: presentation.shellLayoutSize(expanded: isExpanded)) : nil
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, shellObservationGeneration == generation else { return }
                 publishShellData()
             }
         }
+        guard let data else {
+            dismiss(reason: .cancel)
+            return
+        }
         shell.publish(data, reveal: selectionScrollRequest)
     }
 
     func performShellCommand(_ command: String) {
-        guard isVisible else { return }
+        guard isVisible, sessionModesEnabled else { return }
         let words = command.split(separator: " ", maxSplits: 1).map(String.init)
         guard let verb = words.first else { return }
         let argument = words.count > 1 ? words[1] : ""
@@ -433,6 +440,7 @@ extension CommandPaletteMode {
 struct CommandPaletteShellHeader {
     let mode: CommandPaletteMode
     let menuAvailable: Bool
+    let enabledModes: [CommandPaletteMode]
     let modes: [ShellCommandPaletteData.Mode]
     let placeholder: String
     let actions: [ShellCommandPaletteData.Action]

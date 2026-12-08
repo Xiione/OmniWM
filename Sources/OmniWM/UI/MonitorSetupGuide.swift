@@ -166,7 +166,8 @@ struct MonitorSetupGuide: View {
                     selectedMonitor: $selectedMonitor,
                     draftMonitors: draftMonitors,
                     liveMonitors: liveMonitors,
-                    identificationOverlayController: identificationOverlayController
+                    identificationOverlayController: identificationOverlayController,
+                    alignment: settings.pointer.crossingAlignment
                 )
             case .workspaceHomes:
                 MonitorSetupWorkspaceHomesStep(
@@ -215,6 +216,7 @@ struct MonitorSetupGuide: View {
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canContinue)
+                    .settingsField(.routingMode, .routingArrangements, .workspaces, .mouseWarpEnabled)
             } else {
                 Button("Continue") {
                     step = Step(rawValue: step.rawValue + 1) ?? .mouseWarp

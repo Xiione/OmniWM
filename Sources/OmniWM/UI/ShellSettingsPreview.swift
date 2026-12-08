@@ -52,7 +52,10 @@ enum ShellSettingsPreview {
             projection: .init(items: [], scratchpads: []), backgroundOpacity: resolved.backgroundOpacity,
             barHeight: height
         )
-        return ShellBarStyle(resolved, settings: isolated, snapshot: snapshot)
+        return ShellBarStyle(
+            resolved, settings: isolated, snapshot: snapshot,
+            menuBarHidden: WorkspaceBarManager.hidesMenuBar(resolved)
+        )
     }
 
     @MainActor
@@ -144,7 +147,7 @@ enum ShellSettingsPreview {
     static func input(
         _ name: String, config: ShellConfig, components: [ShellComponentInstance]? = nil
     ) -> ShellWidgetSourceLoader.Input? {
-        guard let source = config.widget(name) ?? ShellConfig.bundledWidget(name) else { return nil }
+        guard let source = config.resolvedWidget(name) else { return nil }
         return ShellWidgetSourceLoader.Input(
             name: name, shellDirectory: config.directories.first ?? source.deletingLastPathComponent(),
             sourceURL: source, directories: config.directories, profile: config.profile, components: components

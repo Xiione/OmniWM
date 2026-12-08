@@ -99,6 +99,11 @@ final class NiriSettings {
         didSet { onChange?() }
     }
 
+    @inline(__always)
+    var layoutUsesEdgeGaps: Bool {
+        _edgeGaps
+    }
+
     var moveWindowStacksIntoColumn = NiriSettings.defaults.moveWindowStacksIntoColumn ?? true {
         didSet { onChange?() }
     }
@@ -158,7 +163,7 @@ final class NiriSettings {
             singleWindowFit: singleWindowFit,
             containerPrimarySpanPresets: containerPrimarySpanPresets,
             defaultContainerPrimarySpan: defaultContainerPrimarySpan.map { .custom($0) }
-                ?? (opensNewWindowsAtAppWidth ? .app : nil),
+                ?? (opensNewWindowsAtAppWidth ? .app : .auto),
             edgeGaps: edgeGaps,
             resizeStepPercent: resizeStepPercent,
             moveWindowStacksIntoColumn: moveWindowStacksIntoColumn,
@@ -211,6 +216,12 @@ final class NiriSettings {
         MonitorSettingsStore.get(for: monitor, in: monitorOverrides)
     }
 
+    func visibleContainerCountUntracked(for monitor: Monitor) -> Int {
+        let override = MonitorSettingsStore.get(for: monitor, in: _monitorOverrides)
+        guard override?.fitToVisibleContainerCount ?? _fitToVisibleContainerCount else { return 0 }
+        return override?.visibleContainerCount ?? _visibleContainerCount
+    }
+
     func update(_ settings: MonitorNiriSettings, for monitor: Monitor) {
         MonitorSettingsStore.update(settings, for: monitor, in: &monitorOverrides)
     }
@@ -223,7 +234,7 @@ final class NiriSettings {
         resolved(override: settings(for: monitor))
     }
 
-    private func resolved(override: MonitorNiriSettings?) -> ResolvedNiriSettings {
+    func resolved(override: MonitorNiriSettings?) -> ResolvedNiriSettings {
         let defaultSpan: Double? = if let spanOverride = override?.defaultContainerPrimarySpan {
             spanOverride.customSpan
         } else {

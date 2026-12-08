@@ -14,8 +14,19 @@ extension AXEventHandler {
         case spaceDestroyed
         case closed
         case orderChanged
-        case visibilityChanged
+        case visibilityChanged(cause: VisibilityQueryCause)
         case activation(ActivationFacts)
+    }
+
+    enum VisibilityQueryCause {
+        case orderedIn(UInt64?)
+        case orderedOut
+        case recheck
+    }
+
+    struct BorderSuppression {
+        let admission: UInt64
+        var needsFocusLossRecheck = true
     }
 
     struct LifecycleCreateRequest {
@@ -31,7 +42,7 @@ extension AXEventHandler {
     struct LifecycleQuery {
         let sequence: UInt64
         let windowId: UInt32
-        let kind: LifecycleQueryKind
+        var kind: LifecycleQueryKind
         var destructionIdentity: LifecycleIdentity?
     }
 
@@ -84,7 +95,13 @@ extension AXEventHandler {
         var nextSequence: UInt64 = 1
         var task: Task<Void, Never>?
         var deferredCloseProbeExpiration: IntentID?
-        var visibilityRechecksAfterFocusLoss: Set<WindowToken> = []
+        var borderSuppressions: [WindowToken: BorderSuppression] = [:]
+        var exhaustedRetryRecheck: Task<Void, Never>?
+        var exhaustedRetryRecheckIsStale = false
+        var exhaustedRetrySweep: Task<Void, Never>?
+        var exhaustedRetryRecheckSleeper: @MainActor (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        }
     }
 
     func enqueueLifecycleQuery(windowId: UInt32, kind: LifecycleQueryKind) {
@@ -140,18 +157,36 @@ extension AXEventHandler {
             }
         case .orderChanged,
              .visibilityChanged:
-            return lifecycleQueries.pending.contains {
+            guard let index = lifecycleQueries.pending.firstIndex(where: {
                 guard $0.windowId == windowId else { return false }
                 switch ($0.kind, kind) {
                 case (.orderChanged, .orderChanged),
                      (.visibilityChanged, .visibilityChanged): return true
                 default: return false
                 }
-            }
+            }) else { return false }
+            if case .visibilityChanged(cause: .recheck) = kind { return true }
+            lifecycleQueries.pending[index].kind = kind
+            return true
         default:
             break
         }
         return false
+    }
+
+    func hasQueuedCreateOrDestroy(windowId: UInt32) -> Bool {
+        func matches(_ query: LifecycleQuery) -> Bool {
+            guard query.windowId == windowId else { return false }
+            switch query.kind {
+            case .created,
+                 .spaceDestroyed,
+                 .closed: return true
+            case .orderChanged,
+                 .visibilityChanged,
+                 .activation: return false
+            }
+        }
+        return lifecycleQueries.active.map(matches) ?? false || lifecycleQueries.pending.contains(where: matches)
     }
 
     func cancelQueuedWindowCreation(windowId: UInt32) {
@@ -173,17 +208,39 @@ extension AXEventHandler {
         lifecycleQueries.active = nil
         lifecycleQueries.pending.removeAll()
         lifecycleQueries.deferredCloseProbeExpiration = nil
-        lifecycleQueries.visibilityRechecksAfterFocusLoss.removeAll()
+        lifecycleQueries.borderSuppressions.removeAll()
+        lifecycleQueries.exhaustedRetryRecheck?.cancel()
+        lifecycleQueries.exhaustedRetryRecheck = nil
+        lifecycleQueries.exhaustedRetryRecheckIsStale = false
+        lifecycleQueries.exhaustedRetrySweep?.cancel()
+        lifecycleQueries.exhaustedRetrySweep = nil
+    }
+
+    func isBorderSuppressedByOrderOut(for token: WindowToken, admission: UInt64) -> Bool {
+        lifecycleQueries.borderSuppressions[token]?.admission == admission
+    }
+
+    func clearBorderSuppression(for token: WindowToken, admission: UInt64) {
+        guard lifecycleQueries.borderSuppressions.removeValue(forKey: token)?.admission == admission,
+              let controller,
+              controller.workspaceManager.borderFocusToken == token
+        else { return }
+        controller.surfaceReconciler.noteBorderChanged()
     }
 
     func recheckVisibilityAfterFocusLoss() {
-        guard let controller, !lifecycleQueries.visibilityRechecksAfterFocusLoss.isEmpty else { return }
+        guard let controller, !lifecycleQueries.borderSuppressions.isEmpty else { return }
         let focusedToken = controller.workspaceManager.nativeManagedFocusToken
-        let unfocused = lifecycleQueries.visibilityRechecksAfterFocusLoss.filter { $0 != focusedToken }
-        lifecycleQueries.visibilityRechecksAfterFocusLoss.subtract(unfocused)
-        for token in unfocused where controller.workspaceManager.entry(for: token) != nil {
-            guard let windowId = UInt32(exactly: token.windowId) else { continue }
-            enqueueLifecycleQuery(windowId: windowId, kind: .visibilityChanged)
+        for (token, suppression) in lifecycleQueries.borderSuppressions where token != focusedToken {
+            guard controller.workspaceManager.withEntry(token, { $0.admission }) == suppression.admission,
+                  let windowId = UInt32(exactly: token.windowId)
+            else {
+                lifecycleQueries.borderSuppressions.removeValue(forKey: token)
+                continue
+            }
+            guard suppression.needsFocusLossRecheck, !hasVisibilityQuery(windowId: windowId) else { continue }
+            lifecycleQueries.borderSuppressions[token]?.needsFocusLossRecheck = false
+            enqueueLifecycleQuery(windowId: windowId, kind: .visibilityChanged(cause: .recheck))
         }
     }
 
@@ -198,8 +255,13 @@ extension AXEventHandler {
         } catch {
             guard !Task.isCancelled, lifecycleQueries.active?.sequence == request.sequence else { return }
             DiagnosticsEventRecorder.shared.recordLifecycle(name: "cgs.windowQuery.failed.\(request.windowId)")
-            guard case .created = request.kind else { return }
-            info = nil
+            switch request.kind {
+            case .created,
+                 .visibilityChanged(cause: .orderedIn(.some)):
+                info = nil
+            default:
+                return
+            }
         }
         guard !Task.isCancelled, lifecycleQueries.active?.sequence == request.sequence else { return }
         guard isCurrentLifecycleCreate(request) else { return }
@@ -247,7 +309,10 @@ extension AXEventHandler {
             else { return }
             if case .spaceDestroyed = request.kind {
                 guard current?.hiddenState == identity.hiddenState else { return }
-                guard windowInfo == nil || closedButRetained else { return }
+                guard windowInfo == nil || closedButRetained else {
+                    recheckExhaustedRetryLater(windowId: request.windowId)
+                    return
+                }
                 cancelFrameObservation(windowId: request.windowId)
                 guard current?.hiddenState == nil else { return }
             }
@@ -275,10 +340,19 @@ extension AXEventHandler {
         let isCurrent = current.map {
             controller.workspaceManager.isSeqCurrent(observedAtSeq, for: $0.workspaceId, domains: .layoutCommit)
         } ?? false
-        if case .visibilityChanged = request.kind {
+        if case let .visibilityChanged(cause) = request.kind {
             guard let current else { return }
+            let hasNewerVisibilityQuery = hasVisibilityQuery(windowId: request.windowId)
             guard isCurrent, !hasPendingLifecycleDestruction(current.token) else {
-                enqueueLifecycleQuery(windowId: request.windowId, kind: .visibilityChanged)
+                if !hasNewerVisibilityQuery {
+                    enqueueLifecycleQuery(windowId: request.windowId, kind: request.kind)
+                }
+                return
+            }
+            if !hasNewerVisibilityQuery, canRestoreBorderFromOrderIn(
+                cause, windowId: request.windowId, current: current, windowInfo: windowInfo
+            ) {
+                clearBorderSuppression(for: current.token, admission: current.admission)
                 return
             }
             applyWindowVisibilityChanged(windowId: request.windowId, windowInfo: windowInfo)
@@ -287,6 +361,15 @@ extension AXEventHandler {
         } else {
             controller.surfaceReconciler.noteRestackOccurred()
         }
+    }
+
+    private func canRestoreBorderFromOrderIn(
+        _ cause: VisibilityQueryCause, windowId: UInt32, current: borrowing WindowState, windowInfo: WindowServerInfo?
+    ) -> Bool {
+        guard case let .orderedIn(admission?) = cause, admission == current.admission, windowInfo?.isOrderedIn == nil
+        else { return false }
+        guard let windowInfo else { return true }
+        return WindowServerIdentityResolution(windowId: windowId, info: windowInfo).token == current.token
     }
 
     private func applyLifecycleActivation(
@@ -400,6 +483,9 @@ extension AXEventHandler {
             suspendCreatedWindowLookupExecution(execution)
         }
         if lifecycleQueries.active?.sequence == request.sequence { lifecycleQueries.active = nil }
+        if case .visibilityChanged = request.kind {
+            recheckVisibilityAfterFocusLoss()
+        }
         guard let intentId = lifecycleQueries.deferredCloseProbeExpiration,
               let open = controller?.intentLedger.openSameAppCloseProbe(), open.intent.id == intentId
         else {

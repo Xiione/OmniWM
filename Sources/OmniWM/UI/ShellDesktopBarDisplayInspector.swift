@@ -11,11 +11,8 @@ struct ShellDesktopBarDisplayInspector: View {
         editor.monitorSettings(for: monitor)
     }
 
-    private var inherited: ResolvedBarSettings {
-        editor.inherited(for: monitor)
-    }
-
     var body: some View {
+        let inherited = editor.inherited(for: monitor)
         Section("Display Overrides") {
             LabeledContent("Overrides") {
                 Text(settings.overriddenKeys.isEmpty ? String(localized: "Style default") : String(localized: "Custom"))
@@ -34,6 +31,16 @@ struct ShellDesktopBarDisplayInspector: View {
             )
             toggle(String(localized: "Full Width"), setting: ("fullWidth", \.fullWidth), fallback: inherited.fullWidth)
                 .help("Span the whole edge of the screen, with each widget group pinned to its start, center, or end")
+            if settings.fullWidth ?? inherited.fullWidth,
+               [.belowMenuBar, .bottom].contains(settings.position ?? inherited.position)
+            {
+                toggle(
+                    String(localized: "Ignore Side Dock"),
+                    setting: ("fullWidthIgnoresDock", \.fullWidthIgnoresDock),
+                    fallback: inherited.fullWidthIgnoresDock
+                )
+                .help("Span the whole display width instead of stopping at a visible side Dock")
+            }
             picker(
                 String(localized: "Window Level"),
                 setting: ("windowLevel", \.windowLevel),
@@ -82,6 +89,24 @@ struct ShellDesktopBarDisplayInspector: View {
                     format: { String(localized: "\(Int($0)) px") }
                 )
                 .help("Width of the zone next to the notch that the focused workspace stays centered in")
+                if editor.barSettings.resolved(for: monitor).notchMode == .fillLeftOfNotch {
+                    FillLeftOfNotchWidthRows(
+                        width: binding(
+                            "fillLeftOfNotchWidth",
+                            path: \.fillLeftOfNotchWidth,
+                            fallback: inherited.fillLeftOfNotchWidth ?? .auto
+                        ),
+                        automaticWidth: Double(WorkspaceBarGeometry.automaticFillLeftOfNotchWidth(on: monitor))
+                    )
+                    .id(editor.displayTarget(monitor, key: "fillLeftOfNotchWidth"))
+                    LabeledContent(String(localized: "Fill Width Override")) {
+                        status(
+                            String(localized: "Fill Width"),
+                            key: "fillLeftOfNotchWidth",
+                            path: \.fillLeftOfNotchWidth
+                        )
+                    }
+                }
             }
             SettingsCaption(localized: "Notch modes apply to the top edge only.")
         }

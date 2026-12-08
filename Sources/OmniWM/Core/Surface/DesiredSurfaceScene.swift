@@ -80,6 +80,7 @@ struct DesiredParkingEdgeMask: Equatable {
     let key: ParkingEdgeMaskKey
     let frame: CGRect
     var navigation: ParkingEdgeNavigation?
+    var drawsMask = true
 }
 
 struct ParkingEdgeNavigation: Equatable {
@@ -97,6 +98,7 @@ struct DesiredSurfaceScene: Equatable {
     var islands: [DesiredIslandSurface] = []
     var parkingEdgeMasks: [DesiredParkingEdgeMask] = []
     var niriColumns: [WorkspaceDescriptor.ID: NiriColumnSummary] = [:]
+    var niriColumnsAreFlexOnly = false
 
     static let empty = DesiredSurfaceScene()
 }

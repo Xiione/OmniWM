@@ -24,6 +24,8 @@ Open **Settings > Styles & Widgets > Bar** to arrange widgets, select a widget f
 - macOS-hidden windows are marked with an eye-slash badge; selecting a hidden window unhides its app and focuses that exact window.
 - Non-empty [scratchpad](/features/scratchpads/) slots appear as pills; clicking a pill toggles that scratchpad.
 
+In **Settings > Styles & Widgets > Bar**, select **Workspaces** and turn on **Show Niri column groups**. The bundled Workspaces widget outlines icons that share a stacked or tabbed Niri column and marks the visible tab. Each group member has its own icon, so you can click it to focus that exact window. **Deduplicate App Icons** still applies to windows outside the column groups. The option is off by default.
+
 ## System Stats
 
 Optionally show a System Stats button that opens a CPU, memory, GPU, disk, and uptime popup. The `Toggle System Stats` hotkey and `omniwmctl command toggle-system-stats` drive the same popup. They do nothing while the bar holding that button is hidden; if the widget isn't in the bar, as in Vitreus, the popup opens at the screen edge. See the [CLI reference](/reference/cli/overview/). The button is the shell's `system-stats` widget, so it must stay in one of the bar's groups (`trailing` by default).
@@ -46,10 +48,13 @@ The same app-wide badge appears on every matching icon, including expanded scrat
 
 **Refresh Interval** controls how often badges update, from 1 to 60 seconds (default 5). Turning off badges or the Workspace Bar stops badge checks.
 
-```toml
-[workspaceBar]
-notificationBadges = "text" # "off", "dot", or "text"
-notificationBadgeRefreshIntervalSeconds = 5
+```lua
+return {
+    workspaceBar = {
+        notificationBadges = "text", -- "off", "dot", or "text"
+        notificationBadgeRefreshIntervalSeconds = 5,
+    },
+}
 ```
 
 ## Layout and appearance options
@@ -57,7 +62,8 @@ notificationBadgeRefreshIntervalSeconds = 5
 Configure position, height, and appearance in Settings:
 
 - **Position** — overlap the menu bar, sit below it, or dock at **Bottom**, **Left**, or **Right**. Available globally and per display.
-- **Full Width** — span the whole edge, with the shell's `leading`, `center` and `trailing` widgets at its start, middle and end. With **Position → Below Menu Bar**, it leaves macOS's menu-bar auto-hide preference unchanged. At other positions, including bottom and side placements, an enabled full-width bar sets macOS's **Automatically hide and show the menu bar** to Always, including while automatic hiding or native fullscreen hides the bar. When the last bar requesting automatic hiding moves to **Below Menu Bar**, is disabled or hidden with Toggle Workspace Bar, or OmniWM quits normally, your previous choice returns if the macOS setting still matches the value OmniWM applied. Otherwise, OmniWM keeps your new choice. A full-width bar at another position on another display can still request automatic hiding, because this is a system-wide setting. A crash can leave automatic hiding active; relaunch OmniWM and move its full-width bars below the menu bar, disable them, or quit normally to restore the saved preference.
+- **Full Width** — span the whole edge, with the shell's `leading`, `center` and `trailing` widgets at its start, middle and end. With **Position → Overlapping Menu Bar**, an enabled full-width bar sets macOS's **Automatically hide and show the menu bar** to Always, including while automatic hiding or native fullscreen hides the bar. With **Position → Below Menu Bar**, it leaves macOS's menu-bar auto-hide preference unchanged. **Bottom**, **Left** and **Right** leave it unchanged too. When the last bar requesting automatic hiding moves to another position, is disabled or hidden with Toggle Workspace Bar, or OmniWM quits normally, your previous choice returns if the macOS setting still matches the value OmniWM applied. Otherwise, OmniWM keeps your new choice. A full-width bar overlapping the menu bar on another display can still request automatic hiding, because this is a system-wide setting. A crash can leave automatic hiding active; relaunch OmniWM and move its full-width bars to another position, disable them, or quit normally to restore the saved preference.
+- **Ignore Side Dock** — A full-width bar below the menu bar (including one a notch setting moves there) or at the bottom spans the whole display width instead of stopping at a visible side Dock. It keeps its height and window level, so an auto-hidden macOS menu bar still slides over a bar below it.
 - **Notch handling** — `Off`, `Move Below Menu Bar`, `Right of Notch`, or a split layout (`Split — Active Left` / `Split — Active Right`) that flows the bar around the notch with your chosen side for the active workspace. `Right of Notch` centers the bar without a notch, or places it 8 points to the right of the notch; offsets still apply.
 - **Automatically hide and show** — reveal at the bar's edge and hide when the pointer moves inward past the bar and interactions end. See [Automatic hiding](#automatic-hiding).
 - **Reveal on modifier hold** — reveal automatically hidden bars while holding a chosen modifier. Displays with automatic hiding off keep their bars visible.
@@ -71,14 +77,17 @@ Overlapping placement reserves only the space below the menu bar reached by the 
 
 ### Bottom and side placement
 
-```toml
-[workspaceBar]
-position = "bottom" # also "left" or "right"
+```lua
+return {
+    workspaceBar = {
+        position = "bottom", -- also "left" or "right"
+    },
+}
 ```
 
 Placement follows the usable display edge, avoiding a visible Dock. X/Y offsets still apply (positive X moves right; positive Y moves upward). **Reserve layout space** reserves the configured bar thickness at the selected edge, including layout-fullscreen windows; offsets do not change that reservation.
 
-Side bars stack upright labels and icons and scroll vertically when needed. **Bar Thickness** (`height` in TOML) controls their width. Drag-and-drop follows the bar's horizontal or vertical order. Stats, hover previews, workspace rename panels, hidden-icon panels, and the fallback OmniWM menu open inward from the displayed bar or icon.
+Side bars stack upright labels and icons and scroll vertically when needed. **Bar Thickness** (`height` in `settings.luau`) controls their width. Drag-and-drop follows the bar's horizontal or vertical order. Stats, hover previews, workspace rename panels, hidden-icon panels, and the fallback OmniWM menu open inward from the displayed bar or icon.
 
 Notch modes, including **Fill Left of Notch**, are ignored at bottom/left/right without changing your saved preference. Existing visibility settings still apply; automatically hidden bars remain overlay-only.
 
@@ -86,11 +95,14 @@ Notch modes, including **Fill Left of Notch**, are ignored at bottom/left/right 
 
 Enable **Automatically hide and show the workspace bar** globally or per display:
 
-```toml
-[workspaceBar]
-autoHide = true # default: false
-autoHideRevealDelayMilliseconds = 0 # 0-1000
-autoHideHideDelayMilliseconds = 0 # 0-1000
+```lua
+return {
+    workspaceBar = {
+        autoHide = true, -- default: false
+        autoHideRevealDelayMilliseconds = 0, -- 0-1000
+        autoHideHideDelayMilliseconds = 0, -- 0-1000
+    },
+}
 ```
 
 The bar appears when the pointer touches the edge along its span, not anywhere along the display edge. Once visible, it stays up while the pointer moves along that edge on the same display. It hides when the pointer moves inward beyond the bar's thickness (height for horizontal bars, width for side bars) and interactions end. Menus, popups, previews, renaming, and sheets retain their display's bar; dragging can retain visible bars across displays.
@@ -101,21 +113,26 @@ The reveal edge follows the bar's placement and offsets. With no vertical offset
 
 Auto-hidden bars never reserve layout space, even while visible. Manual hiding, disabling, and native-fullscreen suppression take precedence. Touching the edge or holding the reveal modifier can reveal an auto-hidden bar. The modifier hold delay applies only to the modifier trigger, and the auto-hide delays only to the pointer.
 
-`autoHide = false` keeps a display's bar visible even when a reveal modifier is configured, and **Reserve layout space** still applies. To hide a bar that previously used only a reveal modifier, enable `autoHide`; both hover and the modifier will reveal it. For example, keep external bars visible while revealing the built-in display's bar on hover or Control+Shift. The example omits the override's generated identity fields; keep those from the override saved by the per-display settings editor:
+`autoHide = false` keeps a display's bar visible even when a reveal modifier is configured, and **Reserve layout space** still applies. For modifier-only reveal, enable `autoHide`, choose a `revealModifier`, and turn off **Reveal at Screen Edge** (`edgeReveal = false`). Releasing the modifier hides the bar even when the pointer rests at the edge. For example, keep external bars visible while revealing the built-in display's bar on hover or Control+Shift. The example omits the override's generated identity fields; keep those from the override saved by the per-display settings editor:
 
-```toml
-[workspaceBar]
-autoHide = false
-revealModifier = "controlShift"
-
-[[monitorBarOverrides]]
-monitorName = "Built-in Retina Display"
-autoHide = true
+```lua
+return {
+    workspaceBar = {
+        autoHide = false,
+        revealModifier = "controlShift",
+    },
+    monitorBarOverrides = {
+        {
+            monitorName = "Built-in Retina Display",
+            autoHide = true,
+        },
+    },
+}
 ```
 
 ### Additional appearance controls
 
-- **Fill Left of Notch** — an additional notch mode that fills the menu-bar area left of the notch, covering application menus. Without a notch it uses the left half of the menu bar. When effective at a top position, this mode always hides in native fullscreen, regardless of **Hide in Native Fullscreen**. Widgets span the whole area, with trailing widgets at the notch edge; when they do not fit, they give way in **Priority** order instead of running under the notch. When macOS expands its menu bar overflow over the bar, the bar hides until the overflow collapses.
+- **Fill Left of Notch** — an additional notch mode that fills the menu-bar area left of the notch, covering application menus. Without a notch it uses the left half of the menu bar. Set **Fill Width** to **Custom** to choose a narrower width in points; app menus wider than the bar stay visible to its right. When effective at a top position, this mode always hides in native fullscreen, regardless of **Hide in Native Fullscreen**. Widgets span the whole area, with trailing widgets at the bar's right edge; when they do not fit, they give way in **Priority** order instead of running under the notch. When macOS expands its menu bar overflow over the bar, the bar hides until the overflow collapses.
 - **Menu bar appearance** — a bar placed over the menu bar (**Overlapping Menu Bar** without **Full Width**, including **Fill Left of Notch**) draws dark while the menu bar is dark, even when OmniWM is light. What counts is where the bar ends up: on a notched display, **Move Below Menu Bar** places it below the menu bar, so it follows the OmniWM appearance there while the same settings draw dark on a display without a notch. Bars in other positions, and full-width bars that hide the menu bar, follow the OmniWM appearance.
 - **Inactive Icon Opacity** — adjust unfocused app icons from 0–100%; **Reset to Style Defaults** clears the override.
 - **Transparent Background** — hide the bar material, tint, and border while keeping its contents interactive.
@@ -125,17 +142,32 @@ autoHide = true
 
 These options also support per-monitor overrides. See the [Settings Reference](/config/settings-reference/#workspacebar) for keys and defaults.
 
+### Keep your macOS menu bar icons
+
+To keep the real macOS menu bar icons, such as Wi-Fi, the clock or an app like Stats, live and clickable next to OmniShell's bar:
+
+1. Set **Position** to **Overlapping Menu Bar**.
+2. Turn off **Full Width**.
+3. Set **Notch handling** to **Fill Left of Notch**.
+
+The bar covers the app menus on the left, and the macOS icons stay on the right. On a display without a notch, it covers the left half of the menu bar. For one even strip, turn on **Solid Black Background**, and turn off the menu bar background in macOS's Menu Bar settings.
+
 ## Excluding apps and overriding icons
 
-Exclude individual apps or choose alternate app icons across all monitors in Settings. Icon overrides can also be configured in `settings.toml` (see [Configuration](/config/configuration/)). Quote bundle IDs so TOML treats each dotted identifier as one key:
+Exclude individual apps or choose alternate app icons across all monitors in Settings. Icon overrides can also be configured in `settings.luau` (see [Configuration](/config/configuration/)). Use a bracketed string key for each bundle ID so the periods stay part of its name.
 
-```toml
-[workspaceBar.iconOverrides]
-"com.example.App" = "icons/custom.icns"
-"com.cmuxterm.app" = "bundle-resource:AppIconDark"
+```lua
+return {
+    workspaceBar = {
+        iconOverrides = {
+            ["com.example.App"] = "icons/custom.icns",
+            ["com.cmuxterm.app"] = "bundle-resource:AppIconDark",
+        },
+    },
+}
 ```
 
-`bundle-resource:` loads a named image packaged inside the selected app. The Settings picker discovers likely app-icon resources on demand; runtime-generated or downloaded Dock icons may not be available. Absolute paths are used as written, `~` expands to your home directory, and relative paths are resolved from the directory containing `settings.toml`.
+`bundle-resource:` loads a named image packaged inside the selected app. The Settings picker discovers likely app-icon resources on demand; runtime-generated or downloaded Dock icons may not be available. Absolute paths are used as written, `~` expands to your home directory, and relative paths are resolved from the directory containing `settings.luau`.
 
 :::note
 Overrides affect only the workspace bar. A valid override takes precedence over the app's standard icon; an unavailable or invalid image falls back to the standard icon, then the dashed placeholder when no app icon is available. OmniWM does not watch image files; use Replace to reload a file changed in place.

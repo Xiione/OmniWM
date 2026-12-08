@@ -273,10 +273,12 @@ final class ShellWidgetHost {
         var assetPackages: [String: URL] = [:]
         var declaredHosts: Set<String> = []
         var componentDescriptors: [ShellComponentDescriptor] = []
+        let isBarComponent: Bool
 
         init(name: String, sourceURL: URL) {
             self.name = name
             self.sourceURL = sourceURL
+            isBarComponent = sourceURL.lastPathComponent == ShellComponentCatalog.sourceName
         }
     }
 
@@ -320,12 +322,15 @@ final class ShellWidgetHost {
     let barData: @MainActor () -> [ShellBarKey: ShellBarData]
     let onLayoutChange: @MainActor () -> Void
     let onCommand: @MainActor (ShellRequest, ShellCommandOrigin) -> Void
+    var onFlexCommand: (@MainActor (String) -> ConfigScriptWidgetCommandAdmission)?
     let onMenu: @MainActor (ShellMenuRequest) -> Void
     let onPreview: @MainActor (ShellPreviewRequest) -> Void
     let onDrag: @MainActor (ShellDragRequest) -> Void
     let onPopoutChange: @MainActor () -> Void
     let onTitleDemandChange: @MainActor (Bool) -> Void
     var demandsWindowTitles = false
+    var demandsBarWindowLayout = false
+    var demandsVisibleContainers = false
     var layoutGeneration: UInt64 = 0
     var widgets: [String: WidgetState] = [:]
     var trips: [String: Trip] = [:]
@@ -344,10 +349,12 @@ final class ShellWidgetHost {
     var powerStateObserver: NSObjectProtocol?
     var displaySleepObservers: [NSObjectProtocol] = []
     var watchedPaths: [URL] = []
+    var failedConfigHelpers: Set<URL> = []
     var barColors: (accent: SettingsColor?, foreground: SettingsColor?) = (nil, nil)
     let latestData = ShellLatestWidgetData()
     var outbox: ShellWidgetOutbox?
     var bars: [ShellBarKey: ShellBarData] = [:]
+    var hasBarComponentPackages = false
     var barShaderViews: [ShellBarKey: ShellBarShaderView] = [:]
     var desiredIslands: [DesiredIslandSurface] = []
     var islandData: [ShellBarKey: ShellBarData] = [:]
@@ -373,13 +380,15 @@ final class ShellWidgetHost {
     var closingDrawer: ShellEdgeDrawer?
     var drawerKeys: [String: ShellBarKey] = [:]
     var onBadgesDemandChange: (@MainActor (Bool) -> Void)?
+    var onBarWindowLayoutDemandChange: (@MainActor (Bool) -> Void)?
+    var onVisibleContainersDemandChange: (@MainActor (Bool) -> Void)?
     var onConfigChange: (@MainActor (ShellConfig) -> Void)?
     var onPaletteChange: (@MainActor (ShellTheme) -> Void)?
     var onWidgetMenu: (@MainActor (ShellWidgetMenuRequest) -> Void)?
     var onToggleNamesChange: (@MainActor () -> Void)?
     var onWidgetsChange: (@MainActor () -> Void)?
     var publishedToggleNames: [String] = []
-    var publishedReport: IPCShellWidgetsQueryResult?
+    var publishedReport: ShellWidgetReport?
     var configProblems: [String] = []
     var reportedMissing: Set<String> = []
     var ownWidgets: Set<String> = []

@@ -297,7 +297,15 @@ extension ShellWidgetSurface {
         onScroll?()
     }
 
+    func releaseFromMouse(at point: CGPoint, event: ShellEvent, timestamp: TimeInterval) {
+        release(at: point, event: event, timestamp: timestamp, nativeMouse: true)
+    }
+
     func release(at point: CGPoint, event: ShellEvent = ShellEvent(), timestamp: TimeInterval = CACurrentMediaTime()) {
+        release(at: point, event: event, timestamp: timestamp, nativeMouse: false)
+    }
+
+    private func release(at point: CGPoint, event: ShellEvent, timestamp: TimeInterval, nativeMouse: Bool) {
         if pointerGesture?.source == .pointer,
            finishGesture(at: point, timestamp: timestamp, event: event) { return }
         if sliding.slot >= 0, event.button == .left {
@@ -306,7 +314,8 @@ extension ShellWidgetSurface {
             finishPress(at: point, event: event, cancelled: false)
             return
         }
-        let target = element(at: point) { event.acts(on: $0) }
+        let visible = visibleBounds?.contains(point) != false
+        let target = visible ? element(at: point) { event.acts(on: $0) } : .none
         let capture = pressCapture
         let inside = capture.map { layout.core.contains($0.handle) && pressContains($0.handle, point) } ?? false
         let wasPressed = pressed
@@ -315,6 +324,7 @@ extension ShellWidgetSurface {
         let content = layout.core.content(of: target)
         let local = layoutPoint(point, in: target, presentation: presentation)
         var event = event
+        event.grantsFlexCommand = nativeMouse && allowsFlexCommands
         event.x = Double(local.x)
         event.y = Double(local.y)
         onAction?(ShellClick(
@@ -328,6 +338,7 @@ extension ShellWidgetSurface {
     }
 
     private func pressContains(_ handle: ElementHandle, _ point: CGPoint) -> Bool {
+        guard visibleBounds?.contains(point) != false else { return false }
         let presentation = presentation
         let local = layoutPoint(point, in: handle, presentation: presentation)
         return CGRect(presentedFrame(of: handle, in: presentation)).contains(point)

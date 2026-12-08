@@ -50,7 +50,8 @@ struct WorkspaceBarDataSource {
             scratchpads: scratchpadItems(
                 options: options,
                 focusedToken: focusedToken
-            )
+            ),
+            layoutWindowTargets: options.layoutWindowTargets
         )
     }
 
@@ -110,24 +111,47 @@ struct WorkspaceBarDataSource {
         focusedToken: WindowToken?,
         hiddenAppPIDs: Set<pid_t>
     ) -> (tiled: [WorkspaceBarWindowItem], floating: [WorkspaceBarWindowItem]) {
-        let topology = workspaceManager.layoutTopology(for: snapshot.workspace.id)
+        let workspaceId = snapshot.workspace.id
+        let topology = workspaceManager.layoutTopology(for: workspaceId)
         let grouping: WorkspaceBarWindowProjector.Grouping = options.deduplicateAppIcons
             ? .byApp(keepsLayoutOrder: topology.hasColumns) : .individual
         let entries = snapshot.entries
-        func items(_ indices: [Int]) -> [WorkspaceBarWindowItem] {
+        var columns: [Int: WorkspaceBarColumnMembership] = [:]
+        let tiled: [Int]
+        if options.layoutWindowTargets, topology.hasColumns, let engine = workspaceManager.niriEngine {
+            let layoutColumns = engine.columns(in: workspaceId)
+            tiled = WorkspaceEntryOrdering.orderedIndices(
+                snapshot.tiled, in: entries, topology: topology, visitsGroups: true
+            ) { offset, members in
+                let column = layoutColumns[offset]
+                let activeTab: WindowToken? = if column.isTabbed, let active = column.activeWindow {
+                    engine.isExcludedFromProjection(active.token, in: workspaceId)
+                        ? engine.projectedActiveWindow(in: column, workspaceId: workspaceId)?.token : active.token
+                } else {
+                    nil
+                }
+                for index in members {
+                    columns[index] = WorkspaceBarColumnMembership(
+                        index: offset + 1,
+                        isActiveTab: activeTab == entries[index].token
+                    )
+                }
+            }
+        } else {
+            tiled = WorkspaceEntryOrdering.orderedIndices(snapshot.tiled, in: entries, topology: topology)
+        }
+        let floating = WorkspaceEntryOrdering.orderedIndices(snapshot.floating, in: entries, topology: topology)
+        func items(_ order: [Int], columns: [Int: WorkspaceBarColumnMembership] = [:]) -> [WorkspaceBarWindowItem] {
             windowProjector.items(
                 entries: entries,
-                order: visibilityOrdered(
-                    WorkspaceEntryOrdering.orderedIndices(indices, in: entries, topology: topology),
-                    in: entries,
-                    hiddenAppPIDs: hiddenAppPIDs
-                ),
+                order: visibilityOrdered(order, in: entries, columns: columns, hiddenAppPIDs: hiddenAppPIDs),
                 grouping: grouping,
                 focusedToken: focusedToken,
-                hiddenAppPIDs: hiddenAppPIDs
+                hiddenAppPIDs: hiddenAppPIDs,
+                columns: columns
             )
         }
-        return (items(snapshot.tiled), items(snapshot.floating))
+        return (items(tiled, columns: columns), items(floating))
     }
 
     private func workspaceSnapshot(
@@ -189,6 +213,7 @@ struct WorkspaceBarDataSource {
     private func visibilityOrdered(
         _ order: [Int],
         in entries: [WindowState],
+        columns: [Int: WorkspaceBarColumnMembership],
         hiddenAppPIDs: Set<pid_t>
     ) -> [Int] {
         guard !hiddenAppPIDs.isEmpty else { return order }
@@ -196,7 +221,7 @@ struct WorkspaceBarDataSource {
         var hidden: [Int] = []
         visible.reserveCapacity(order.count)
         for index in order {
-            if hiddenAppPIDs.contains(entries[index].pid) {
+            if hiddenAppPIDs.contains(entries[index].pid), columns[index] == nil {
                 hidden.append(index)
             } else {
                 visible.append(index)

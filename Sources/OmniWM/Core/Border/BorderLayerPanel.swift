@@ -7,12 +7,17 @@ import QuartzCore
 
 @MainActor
 class BorderLayerPanel: NSPanel {
+    static let nativeRimFollowsWindowCorners =
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+
     let borderLayer = CALayer()
+    let usesNativeRim: Bool
     private(set) var placedFrame: CGRect?
     private var placementIsMoving = false
     private var layerContext: NSObject?
     private var appliedColorSpace: CGColorSpace?
     private let containerLayer = CALayer()
+    private static let workspaceFadeKey = "workspaceFocusBorderFade"
     private let effects = BorderEffectLayers()
     var glowColorLayer: CAGradientLayer {
         effects.glowColorLayer
@@ -30,8 +35,8 @@ class BorderLayerPanel: NSPanel {
         effects.gradientRingMaskLayer
     }
 
-    init?(frame: CGRect) {
-        guard omniwm_layer_border_available() else { return nil }
+    init?(frame: CGRect, prefersNativeRim: Bool = BorderLayerPanel.nativeRimFollowsWindowCorners) {
+        usesNativeRim = prefersNativeRim && omniwm_layer_border_available()
         omniwm_window_manager_begin_coordinator_capture()
         super.init(
             contentRect: frame.integral,
@@ -52,15 +57,17 @@ class BorderLayerPanel: NSPanel {
         isRestorable = false
 
         omniwm_window_manager_end_coordinator_capture()
-        borderLayer.cornerCurve = .continuous
-        borderLayer.rimOpacity = 1
         borderLayer.actions = [
             "rimWidth": NSNull(), "rimColor": NSNull(), "rimOpacity": NSNull(), "cornerRadii": NSNull(),
             "bounds": NSNull(), "position": NSNull(), "contentsScale": NSNull()
         ]
         containerLayer.actions = ["hidden": NSNull()]
         containerLayer.addSublayer(effects.root)
-        containerLayer.addSublayer(borderLayer)
+        if usesNativeRim {
+            borderLayer.cornerCurve = .continuous
+            borderLayer.rimOpacity = 1
+            containerLayer.addSublayer(borderLayer)
+        }
         guard let layerContext = SkyLight.shared.attachLayerContext(
             rootLayer: containerLayer, toWindow: UInt32(windowNumber)
         ) else {
@@ -91,6 +98,28 @@ class BorderLayerPanel: NSPanel {
     }
 
     override func setFrame(_: NSRect, display _: Bool, animate _: Bool) {}
+
+    func fadeInAfterWorkspaceSwitch(duration: TimeInterval) {
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 0
+        animation.toValue = 1
+        animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        effects.root.add(animation, forKey: Self.workspaceFadeKey)
+        if usesNativeRim {
+            animation.keyPath = "rimOpacity"
+            animation.isAdditive = true
+            animation.fromValue = -1
+            animation.toValue = 0
+            borderLayer.add(animation, forKey: Self.workspaceFadeKey)
+        }
+        CATransaction.flush()
+    }
+
+    func cancelWorkspaceFade() {
+        effects.root.removeAnimation(forKey: Self.workspaceFadeKey)
+        if usesNativeRim { borderLayer.removeAnimation(forKey: Self.workspaceFadeKey) }
+    }
 
     override func sendEvent(_ event: NSEvent) {
         guard event.isWindowServerMove else {
@@ -179,6 +208,10 @@ class BorderLayerPanel: NSPanel {
         color: CGColor,
         scale: CGFloat
     ) {
+        guard usesNativeRim else {
+            if containerLayer.contentsScale != scale { containerLayer.contentsScale = scale }
+            return
+        }
         let radii = cornerRadii.normalized(to: geometry.targetFrame.size)
         let nativeRadii = CACornerRadii(
             topLeft: CGSize(width: radii.topLeft, height: radii.topLeft),
@@ -219,9 +252,12 @@ extension BorderLayerPanel {
             config: config,
             baseColor: baseColor,
             scale: scale,
-            cornerContour: cornerContour
+            cornerContour: cornerContour,
+            drawsSolidStroke: !usesNativeRim
         )
-        borderLayer.rimOpacity = config.gradient?.enabled == true || cornerContour != nil ? 0 : 1
+        if usesNativeRim {
+            borderLayer.rimOpacity = config.gradient?.enabled == true || cornerContour != nil ? 0 : 1
+        }
         CATransaction.commit()
     }
 

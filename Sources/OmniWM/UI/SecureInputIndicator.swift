@@ -13,10 +13,19 @@ final class SecureInputIndicatorController {
     static let explanationDelay: Duration = .seconds(10)
 
     var openHotkeysSettings: () -> Void = {}
+    var showsExplanationAutomatically = true {
+        didSet {
+            if !showsExplanationAutomatically {
+                cancelScheduledExplanation()
+            }
+        }
+    }
+
     private(set) var isIndicated = false
     private(set) var explanationTask: Task<Void, Never>?
     private var generation = 0
     private var panel: NSPanel?
+    private var explanationView: NSHostingView<SecureInputExplanationView>?
     private let ownedWindowRegistry: OwnedWindowRegistry
     private let sleep: @MainActor (Duration) async throws -> Void
 
@@ -54,6 +63,7 @@ final class SecureInputIndicatorController {
         guard isIndicated else { return }
         cancelScheduledExplanation()
         let panel = panel ?? makePanel()
+        explanationView?.rootView = makeExplanation(reportedApp: Self.reportedSecureInputApp())
         if let screen = NSScreen.screen(containing: NSEvent.mouseLocation) ?? NSScreen.main,
            let contentView = panel.contentView
         {
@@ -76,6 +86,11 @@ final class SecureInputIndicatorController {
         ownedWindowRegistry.unregister(surfaceId: Self.surfaceId)
         panel.close()
         self.panel = nil
+        explanationView = nil
+    }
+
+    static func reportedSecureInputApp() -> String? {
+        SecureInputMonitor.reportedOwnerPID().flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName }
     }
 
     static func panelFrame(size: CGSize, visibleFrame: CGRect) -> CGRect {
@@ -88,6 +103,7 @@ final class SecureInputIndicatorController {
     }
 
     private func scheduleExplanation() {
+        guard showsExplanationAutomatically else { return }
         let scheduledGeneration = generation
         let sleep = sleep
         explanationTask = Task { @MainActor [weak self] in
@@ -122,17 +138,9 @@ final class SecureInputIndicatorController {
         panel.isOpaque = false
         panel.hasShadow = true
         panel.backgroundColor = .clear
-        panel.contentView = NSHostingView(
-            rootView: SecureInputExplanationView(
-                onOpenHotkeysSettings: { [weak self] in
-                    self?.hideExplanation()
-                    self?.openHotkeysSettings()
-                },
-                onClose: { [weak self] in
-                    self?.hideExplanation()
-                }
-            )
-        )
+        let explanationView = NSHostingView(rootView: makeExplanation(reportedApp: nil))
+        panel.contentView = explanationView
+        self.explanationView = explanationView
         ownedWindowRegistry.register(
             panel,
             surfaceId: Self.surfaceId,
@@ -146,9 +154,23 @@ final class SecureInputIndicatorController {
         self.panel = panel
         return panel
     }
+
+    private func makeExplanation(reportedApp: String?) -> SecureInputExplanationView {
+        SecureInputExplanationView(
+            reportedApp: reportedApp,
+            onOpenHotkeysSettings: { [weak self] in
+                self?.hideExplanation()
+                self?.openHotkeysSettings()
+            },
+            onClose: { [weak self] in
+                self?.hideExplanation()
+            }
+        )
+    }
 }
 
 struct SecureInputExplanationView: View {
+    let reportedApp: String?
     let onOpenHotkeysSettings: () -> Void
     let onClose: () -> Void
 
@@ -174,6 +196,11 @@ struct SecureInputExplanationView: View {
                 Text(
                     "Apps turn it on to protect what you type: Terminal or iTerm with Secure Keyboard Entry, password managers, and browser password fields. If it stays on, quit the app that turned it on."
                 )
+                if let reportedApp {
+                    Text("App reported by macOS: \(reportedApp)")
+                } else {
+                    Text("App reported by macOS: unknown")
+                }
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

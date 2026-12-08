@@ -7,6 +7,7 @@ enum SessionSurfaceInvalidationScope: Equatable, Sendable {
     case full
     case border
     case layoutEdge
+    case bars
 }
 
 extension WorkspaceManager {
@@ -171,18 +172,16 @@ extension WorkspaceManager {
         guard let current = externalFocusToken else { return }
         if let token, current != token { return }
         if let pid, current.pid != pid { return }
-        let clearsNativeFullscreenOwner = activeNativeFullscreenFocusOwnerToken == current
+        let owner: NativeFocusOwner = activeNativeFullscreenFocusOwnerToken == current
+            ? .none : .external(pid: current.pid, windowId: nil)
         if applyFocusReconcileEvent(
             .nativeFocusOwnerChanged(
-                owner: .external(pid: current.pid, windowId: nil),
+                owner: owner,
                 preservePendingManagedFocus: true,
                 source: .workspaceManager
             )
         ) {
             notifySessionStateChanged(surfaceScope: .border)
-        }
-        if clearsNativeFullscreenOwner {
-            _ = clearNativeFocusOwner()
         }
     }
 

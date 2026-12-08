@@ -9,8 +9,9 @@ extension WorkspaceManager {
     @discardableResult
     func removeWindow(pid: pid_t, windowId: Int) -> WindowState? {
         guard let entry = windowQueries.entry(forPid: pid, windowId: windowId) else { return nil }
-        let removedEntry = removeTrackedWindow(entry)
-        schedulePersistedWindowRestoreCatalogSave()
+        let restoreCatalog = persistedRestoreCatalogStore
+        let removedEntry = removeTrackedWindow(entry, restoreCatalog: restoreCatalog)
+        restoreCatalog.scheduleSave()
         return removedEntry
     }
 
@@ -19,30 +20,34 @@ extension WorkspaceManager {
         guard let entry = windowQueries.entry(for: token),
               entry.target.hostedMetadata != nil
         else { return nil }
-        return removeTrackedWindow(entry)
+        return removeTrackedWindow(entry, restoreCatalog: persistedRestoreCatalogStore)
     }
 
     @discardableResult
     func removeWindowsForApp(pid: pid_t) -> Set<WorkspaceDescriptor.ID> {
-        var affectedWorkspaces: Set<WorkspaceDescriptor.ID> = []
         let entriesToRemove = entries(forPid: pid)
+        guard !entriesToRemove.isEmpty else { return [] }
+        let restoreCatalog = persistedRestoreCatalogStore
+        var affectedWorkspaces: Set<WorkspaceDescriptor.ID> = []
 
         for entry in entriesToRemove {
             affectedWorkspaces.insert(entry.workspaceId)
-            _ = removeTrackedWindow(entry)
+            _ = removeTrackedWindow(entry, restoreCatalog: restoreCatalog)
         }
 
-        if !entriesToRemove.isEmpty {
-            schedulePersistedWindowRestoreCatalogSave()
-        }
-
+        restoreCatalog.scheduleSave()
         return affectedWorkspaces
     }
 
     @discardableResult
-    private func removeTrackedWindow(_ entry: WindowState) -> WindowState {
+    private func removeTrackedWindow(
+        _ entry: WindowState, restoreCatalog: borrowing PersistedRestoreCatalogStore
+    ) -> WindowState {
+        let workspaceName = scriptWindowCloseObserver == nil ? nil : workspaceCatalog.name(for: entry.workspaceId)
         let previousFocus = focusSessionSnapshot
         let removesNativeFullscreenFocusOwner = activeNativeFullscreenFocusOwnerToken == entry.token
+        let departedEntry = settings.workspaces.restoreReopenedAppWindowsUntracked
+            ? departingWindowRestoreEntry(for: entry) : nil
         recordReconcileEvent(
             .windowRemoved(
                 token: entry.token,
@@ -50,6 +55,8 @@ extension WorkspaceManager {
                 source: .workspaceManager
             )
         )
+        restoreCatalog.noteWindowDeparted(entry.token, entry: departedEntry)
+        onRuleShortcutFactsChanged?(entry.token)
         _ = removeNativeFullscreenRecord(containing: entry.token)
         quietArrivalTokens.remove(entry.token)
         if removesNativeFullscreenFocusOwner {
@@ -61,6 +68,12 @@ extension WorkspaceManager {
             notifySessionStateChanged()
         }
         drainPendingRuntimeMonitorOverrideClears()
+        if scriptWindowCloseObserver != nil {
+            publishClosedWindow(
+                ConfigScriptWindowIdentity(entry),
+                name: workspaceName ?? workspaceCatalog.name(for: entry.workspaceId)
+            )
+        }
         onWindowRemoved?(entry)
         return entry
     }

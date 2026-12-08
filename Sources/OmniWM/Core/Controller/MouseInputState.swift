@@ -43,6 +43,15 @@ struct MouseInputState {
         case awaitingCorrection
     }
 
+    struct ScriptGeometryPress {
+        let generation: UInt64
+        let timestamp: CGEventTimestamp
+        var floatingToken: WindowToken?
+        var tiledToken: WindowToken?
+        var targetResolved = false
+        var released = false
+    }
+
     struct NativeTitleBarDrag: Equatable {
         let token: WindowToken
         var phase: NativeTitleBarDragPhase = .armed
@@ -180,6 +189,7 @@ struct MouseInputState {
     var leftPressModifiers: CGEventFlags = []
     var leftPressWasDragged = false
     var leftReleaseLocation: CGPoint?
+    var scriptGeometryPress: ScriptGeometryPress?
     var nativeResizeStart: NativeResizeStart?
     var nativeResizeStartRejections: [WindowToken: NativeResizeStartRejection] = [:]
     var nativeResizeCorrectionsByWindowId: [Int: NativeResizeCorrection] = [:]
@@ -189,6 +199,7 @@ struct MouseInputState {
     var latestFocusFollowsMouseSample: FocusFollowsMouseSample?
     let focusFollowsMouseDebounce: TimeInterval = 0.1
 
+    var gestureSurfaceAspectRatio: CGFloat = 1
     var gestureStartX: CGFloat = 0.0
     var gestureStartY: CGFloat = 0.0
     var gestureLastAverageX: CGFloat = 0.0
@@ -199,8 +210,13 @@ struct MouseInputState {
     var gestureFingerCountMismatchSince: TimeInterval?
     var viewportGestureSessionID: AnimationDriver.GestureSessionID?
     var workspaceSwipeFired = false
+    var workspaceSwipeSensitivity: CGFloat = 1
     let workspaceSwipeTracker = SwipeTracker()
-    var suppressGestureStartUntilAllTouchesLift = false
+    var suppressGestureStartUntilAllTouchesLift = false {
+        didSet { droppedGestureContext = nil }
+    }
+
+    var droppedGestureContext: LockedGestureContext?
     var contactSessions = MultitouchContactSessions()
     var consumedTrackpadSessions: [UInt64: MultitouchContactSession] = [:]
     var horizontalWheelTracker = NiriScrollTracker(tick: niriWheelScrollTickAmount)

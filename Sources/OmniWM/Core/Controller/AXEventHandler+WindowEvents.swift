@@ -45,53 +45,23 @@ extension AXEventHandler {
             handleAppActivation(pid: pid, source: .cgsFrontAppChanged)
 
         case let .orderChanged(windowId):
-            handleWindowOrderChanged(windowId: windowId)
+            noteHostedWindowRestack(windowId: windowId)
+            enqueueLifecycleQuery(windowId: windowId, kind: .orderChanged)
 
         case let .visibilityChanged(windowId, orderedIn):
-            if orderedIn { noteHostedWindowRestack(windowId: windowId) }
-            let entry = controller.workspaceManager.entry(forWindowId: Int(windowId))
-            guard !orderedIn || entry?.observedState.isNativeWithdrawn == true || hasVisibilityQuery(windowId: windowId)
-            else { return }
-            enqueueLifecycleQuery(windowId: windowId, kind: .visibilityChanged)
+            handleWindowVisibilityChanged(windowId: windowId, orderedIn: orderedIn)
 
         case let .titleChanged(windowId):
             handleWindowTitleChanged(windowId: windowId)
         }
     }
 
-    func handleWindowTitleChanged(windowId: UInt32, pid: pid_t? = nil) {
-        guard let controller else { return }
-        let token: WindowToken
-        let windowServerTitle: String?
-        if let axToken = pid.map({ WindowToken(pid: $0, windowId: Int(windowId)) }),
-           controller.workspaceManager.entry(for: axToken) != nil
-        {
-            token = axToken
-            windowServerTitle = nil
-        } else {
-            guard case let .exact(resolvedToken, windowInfo) = resolveWindowServerIdentity(windowId),
-                  controller.workspaceManager.entry(for: resolvedToken) != nil
-            else {
-                return
-            }
-            token = resolvedToken
-            windowServerTitle = windowInfo.title
-        }
-        AXWindowService.invalidateCachedTitle(windowId: windowId)
-        controller.requestWorkspaceBarRefresh()
-        if let title = windowServerTitle ?? windowTitleProvider(windowId) {
-            controller.workspaceManager.updateManagedReplacementTitle(title, for: token)
-        }
-        let appInfo = controller.appInfoCache.hasCachedInfo(for: token.pid)
-            ? controller.appInfoCache.info(for: token.pid) : nil
-        let bundleId = appInfo?.bundleId
-            ?? controller.workspaceManager.managedReplacementMetadata(for: token)?.bundleId
-        if controller.windowRuleEngine.needsTitleReevaluation(for: bundleId, appName: appInfo?.name) {
-            scheduleWindowRuleReevaluationIfNeeded(targets: [.window(token)])
-        }
-    }
-
     private func handleCGSWindowClosed(windowId: UInt32) {
+        if let refresh = controller?.layoutRefreshController,
+           refresh.steamUpdaterWindow?.token.windowId == Int(windowId)
+        {
+            refresh.retireSteamUpdaterWindow()
+        }
         beginWindowSubscriptionIdentityTransition()
         WindowAdmissionTrace.record(.init(action: .cgsDestroyed, windowId: Int(windowId), reason: "closed"))
         cancelQueuedWindowCreation(windowId: windowId)
@@ -100,9 +70,34 @@ extension AXEventHandler {
         refreshWindowSubscriptions()
     }
 
-    private func handleWindowOrderChanged(windowId: UInt32) {
-        noteHostedWindowRestack(windowId: windowId)
-        enqueueLifecycleQuery(windowId: windowId, kind: .orderChanged)
+    private func handleWindowVisibilityChanged(windowId: UInt32, orderedIn: Bool) {
+        borderBoundsObservation.windowChanged(Int(windowId))
+        guard let controller else { return }
+        if orderedIn { noteHostedWindowRestack(windowId: windowId) }
+        let entry = controller.workspaceManager.entry(forWindowId: Int(windowId))
+        if entry?.hiddenState?.workspaceInactive == true {
+            frameObservations.parkedWindowGeometryRevision &+= 1
+        }
+        let cause: VisibilityQueryCause
+        if orderedIn {
+            var steamToken: WindowToken?
+            let previouslyOrderedOut = entry.map {
+                if case .steamUpdater = $0.target { steamToken = $0.token }
+                return $0.observedState.isNativeWithdrawn
+                    || isBorderSuppressedByOrderOut(for: $0.token, admission: $0.admission)
+            } ?? false
+            if let steamToken {
+                controller.layoutRefreshController.steamUpdaterWindow?.noteWindowOrderedIn(steamToken)
+            }
+            guard previouslyOrderedOut || hasVisibilityQuery(windowId: windowId) else { return }
+            cause = .orderedIn(entry?.admission)
+        } else {
+            if let entry, entry.axRef != nil {
+                hideBorderForNativeOrderOut(of: entry.token, admission: entry.admission, controller: controller)
+            }
+            cause = .orderedOut
+        }
+        enqueueLifecycleQuery(windowId: windowId, kind: .visibilityChanged(cause: cause))
     }
 
     private func noteHostedWindowRestack(windowId: UInt32) {
@@ -122,14 +117,28 @@ extension AXEventHandler {
     }
 
     func applyWindowVisibilityChanged(windowId: UInt32, windowInfo: WindowServerInfo?) {
-        guard let controller,
-              case let .exact(token, _) = WindowServerIdentityResolution(windowId: windowId, info: windowInfo)
+        guard case let .exact(token, info) = WindowServerIdentityResolution(windowId: windowId, info: windowInfo)
         else { return }
-        guard windowInfo?.isOrderedIn != false || controller.workspaceManager.nativeManagedFocusToken != token else {
-            lifecycleQueries.visibilityRechecksAfterFocusLoss.insert(token)
-            return
+        if info.isOrderedIn == false, let controller,
+           let admission = controller.workspaceManager.withEntry(token, { $0.admission }),
+           hideBorderForNativeOrderOut(of: token, admission: admission, controller: controller)
+        { return }
+        applyObservedWindowOrdering(info, token: token)
+    }
+
+    @discardableResult
+    private func hideBorderForNativeOrderOut(
+        of token: WindowToken,
+        admission: UInt64,
+        controller: WMController
+    ) -> Bool {
+        guard canApplyNativeOrderOut(to: token, controller: controller) else { return false }
+        let retainsNativeFocus = controller.workspaceManager.nativeManagedFocusToken == token
+        if controller.workspaceManager.borderFocusToken == token {
+            lifecycleQueries.borderSuppressions[token] = .init(admission: admission)
         }
-        applyObservedWindowOrdering(windowInfo, token: token)
+        controller.surfaceReconciler.hideNativeBorder(for: token)
+        return retainsNativeFocus
     }
 
     func applyObservedWindowOrdering(
@@ -143,17 +152,28 @@ extension AXEventHandler {
               windowInfo.id == UInt32(exactly: token.windowId),
               managedWindowTokenUsingCachedIdentity(token, matchesObservedPid: windowInfo.pid),
               let isOrderedIn = windowInfo.isOrderedIn,
-              controller.workspaceManager.workspace(for: token) != nil
+              let admission = controller.workspaceManager.withEntry(token, { $0.admission })
         else { return }
-        lifecycleQueries.visibilityRechecksAfterFocusLoss.remove(token)
-        if !isOrderedIn {
-            let topology = controller.workspaceManager.spaceTopology
-            guard !appFullscreen,
-                  !topology.isWindowOnFullscreenSpace(token.windowId),
-                  !topology.isWindowOnKnownInactiveSpace(token.windowId)
-            else { return }
+        if isOrderedIn, isBorderSuppressedByOrderOut(for: token, admission: admission),
+           hasVisibilityQuery(windowId: windowInfo.id)
+        {
+            return
         }
+        clearBorderSuppression(for: token, admission: admission)
+        guard isOrderedIn || canApplyNativeOrderOut(to: token, appFullscreen: appFullscreen, controller: controller)
+        else { return }
         updateWindowNativeWithdrawalState(!isOrderedIn, token: token, requestRefresh: requestRefresh)
+    }
+
+    private func canApplyNativeOrderOut(
+        to token: WindowToken,
+        appFullscreen: Bool = false,
+        controller: WMController
+    ) -> Bool {
+        guard !appFullscreen else { return false }
+        let topology = controller.workspaceManager.spaceTopology
+        return !topology.isWindowOnFullscreenSpace(token.windowId)
+            && !topology.isWindowOnKnownInactiveSpace(token.windowId)
     }
 
     private func handleCGSWindowCreated(windowId: UInt32, spaceId: UInt64) {
@@ -344,7 +364,7 @@ extension AXEventHandler {
         handleWindowDestroyed(windowId: windowId, pidHint: nil, evidence: evidence, windowInfo: windowInfo)
     }
 
-    private func cancelCGSWindowAdmission(windowId: UInt32) {
+    func cancelCGSWindowAdmission(windowId: UInt32) {
         AXWindowService.invalidateCachedTitle(windowId: windowId)
         let retryRetainCount = cancelCreatedWindowRetry(windowId: windowId)
         if retryRetainCount == 0 {

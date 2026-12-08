@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
+import AppKit
 import Foundation
 @testable import OmniWM
 import OmniWMScriptHost
@@ -156,6 +157,58 @@ final class ShellDocumentationExampleTests: XCTestCase {
         )
     }
 
+    func testStyleProfileLoadsDeclaredPaletteAndBar() throws {
+        struct DeclaredBar: Decodable {
+            let height: Double
+            let barFill: String
+            let barBorder: String
+        }
+
+        let profile = examples.appendingPathComponent("tutorial-moss")
+        let profileName = profile.lastPathComponent
+        let declared = try ShellLuauFixture.table(at: profile.appendingPathComponent("shell.luau"))
+        let themeName = try XCTUnwrap(declared["theme"]).decode(String.self)
+        let declaredBar = try XCTUnwrap(declared["workspaceBar"]).decode(DeclaredBar.self)
+        let themeFile = profile.appendingPathComponent("themes/\(themeName).luau")
+        let palettes = try ShellLuauDocument.load(at: themeFile).value.decode([String: [String: String]].self)
+
+        let shell = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: shell) }
+        try FileManager.default.createDirectory(at: shell, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: profile, to: shell.appendingPathComponent(profileName))
+        try Data("return { profile = \(SettingsLuauValue.quoted(profileName)) }\n".utf8)
+            .write(to: shell.appendingPathComponent("shell.luau"))
+
+        var problems: [String] = []
+        let config = try XCTUnwrap(ShellConfig.load(shellDirectory: shell, problems: &problems))
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
+        XCTAssertEqual(config.profile, profileName)
+        XCTAssertEqual(config.themeName, themeName)
+        let bar = try XCTUnwrap(config.barOverride)
+        XCTAssertEqual(try XCTUnwrap(bar.settings.height), declaredBar.height)
+        let fill = try XCTUnwrap(bar.barFill)
+        let border = try XCTUnwrap(bar.barBorder)
+
+        for (appearance, colors, dark) in [("light", config.theme.light, false), ("dark", config.theme.dark, true)] {
+            let roles = try XCTUnwrap(palettes[appearance])
+            func declaredColor(_ role: String) throws -> NSColor {
+                let hex = try XCTUnwrap(roles[role], "\(appearance).\(role)")
+                return try XCTUnwrap(NSColor(shellHex: hex), "\(appearance).\(role)")
+            }
+
+            for role in roles.keys.sorted() {
+                let index = try XCTUnwrap(ShellRole(name: role)).rawValue
+                XCTAssertEqual(colors[index], try declaredColor(role), "\(appearance).\(role)")
+            }
+            XCTAssertEqual(fill.color(dark: dark), try declaredColor(declaredBar.barFill), "\(appearance) bar fill")
+            XCTAssertEqual(
+                border.color(dark: dark),
+                try declaredColor(declaredBar.barBorder),
+                "\(appearance) bar border"
+            )
+        }
+    }
+
     func testIslandProfileValidatesAndMountsConfiguredViewsThroughInputTransitions() throws {
         let shell = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: shell) }
@@ -165,7 +218,8 @@ final class ShellDocumentationExampleTests: XCTestCase {
                 at: examples.appendingPathComponent(name), to: shell.appendingPathComponent(name)
             )
         }
-        try Data("profile = \"tutorial-island\"\n".utf8).write(to: shell.appendingPathComponent("shell.toml"))
+        try Data("return { profile = \"tutorial-island\" }\n".utf8)
+            .write(to: shell.appendingPathComponent("shell.luau"))
         var problems: [String] = []
         let config = try XCTUnwrap(ShellConfig.load(shellDirectory: shell, problems: &problems))
         XCTAssertEqual(problems, [])

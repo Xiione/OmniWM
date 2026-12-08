@@ -82,12 +82,33 @@ extension WindowModel {
                 restoreFromNativeState(for: token)
             }
 
-        case let .managedReplacementMetadataChanged(token, _, _, metadata, _):
+        case let .managedReplacementMetadataChanged(token, _, _, metadata, _, _):
             setManagedReplacementMetadata(metadata, for: token)
 
         default:
             preconditionFailure("Expected a WindowModel field mutation")
         }
+    }
+
+    @discardableResult
+    func storeNiriPlacement(
+        _ placement: PersistedNiriPlacement,
+        detached: Bool,
+        for token: WindowToken,
+        monitors: [Monitor]
+    ) -> Bool {
+        guard let entry = entry(for: token) else { return false }
+        var restoreIntent = StateReducer.restoreIntent(for: entry, monitors: monitors)
+        restoreIntent.niriPlacement = placement
+        restoreIntent.detachedNiriContainerSizingState = detached ? placement.column.containerSizingState : nil
+        restoreIntent.detachedNiriSizingIsSavedWidth = false
+        guard entry.restoreIntent != restoreIntent else { return false }
+        setRestoreIntent(restoreIntent, for: token)
+        return true
+    }
+
+    func isNativeFullscreenSuspended(_ token: WindowToken) -> Bool {
+        layoutReason(for: token) == .nativeFullscreen
     }
 
     func applyNiriPlacements(_ placements: [WindowToken: PersistedNiriPlacement], monitors: [Monitor]) {
@@ -96,6 +117,7 @@ extension WindowModel {
             var restoreIntent = StateReducer.restoreIntent(for: entry, monitors: monitors)
             restoreIntent.niriPlacement = placement
             restoreIntent.detachedNiriContainerSizingState = nil
+            restoreIntent.detachedNiriSizingIsSavedWidth = false
             guard entry.restoreIntent != restoreIntent else { continue }
             self.setRestoreIntent(restoreIntent, for: token)
         }

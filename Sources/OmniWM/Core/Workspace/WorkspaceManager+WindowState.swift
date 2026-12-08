@@ -47,30 +47,45 @@ extension WorkspaceManager {
     @discardableResult
     func setManagedReplacementMetadata(
         _ metadata: ManagedReplacementMetadata?,
-        for token: WindowToken
+        for token: WindowToken,
+        barsOnly: Bool = false
     ) -> Bool {
         guard let workspaceId = windowQueries.workspace(for: token) else {
             return false
         }
-        guard windowQueries.managedReplacementMetadata(for: token) != metadata else {
+        let oldMetadata = windowQueries.managedReplacementMetadata(for: token)
+        guard oldMetadata != metadata else {
             return false
         }
+        let shortcutFactsChanged = onRuleShortcutFactsChanged != nil && shortcutMatchFactsChanged(
+            from: oldMetadata, to: metadata
+        )
         recordReconcileEvent(
             .managedReplacementMetadataChanged(
                 token: token,
                 workspaceId: workspaceId,
                 monitorId: monitorId(for: workspaceId),
                 metadata: metadata,
+                barsOnly: barsOnly,
                 source: .workspaceManager
             )
         )
+        if shortcutFactsChanged { onRuleShortcutFactsChanged?(token) }
         return true
+    }
+
+    private func shortcutMatchFactsChanged(
+        from old: ManagedReplacementMetadata?, to new: ManagedReplacementMetadata?
+    ) -> Bool {
+        old?.bundleId != new?.bundleId || old?.role != new?.role
+            || old?.subrole != new?.subrole || old?.title != new?.title
     }
 
     @discardableResult
     func updateManagedReplacementTitle(
         _ title: String,
-        for token: WindowToken
+        for token: WindowToken,
+        barsOnly: Bool = false
     ) -> Bool {
         guard var metadata = windowQueries.managedReplacementMetadata(for: token) else {
             return false
@@ -79,7 +94,7 @@ extension WorkspaceManager {
             return false
         }
         metadata.title = title
-        return setManagedReplacementMetadata(metadata, for: token)
+        return setManagedReplacementMetadata(metadata, for: token, barsOnly: barsOnly)
     }
 
     @discardableResult

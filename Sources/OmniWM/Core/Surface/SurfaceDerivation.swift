@@ -12,16 +12,26 @@ enum SurfaceDerivation {
 
     @MainActor
     static func derive(world: WorldView) -> DesiredSurfaceScene {
+        var retainedBounds: SettledBorderBounds?
+        return derive(world: world, retainedBounds: &retainedBounds)
+    }
+
+    @MainActor
+    static func derive(world: borrowing WorldView, retainedBounds: inout SettledBorderBounds?) -> DesiredSurfaceScene {
         guard world.hasStartedServices else { return .empty }
+        let niriColumnsForIPC = world.publishesNiriColumnsToIPC
+        let niriColumnsAreFlexOnly = !niriColumnsForIPC && world.observesScriptLayout
         return DesiredSurfaceScene(
-            border: deriveBorder(world: world),
+            border: deriveBorder(world: world, retainedBounds: &retainedBounds),
             tabRails: world.tabRailInfos(),
             tabRailStyle: world.tabRailStyle,
             placeholders: world.nativeFullscreenPlaceholders(),
             bars: world.barSurfaces(),
             islands: world.islandSurfaces(),
             parkingEdgeMasks: world.parkingEdgeMasks(),
-            niriColumns: world.niriColumnSummaries()
+            niriColumns: niriColumnsForIPC || niriColumnsAreFlexOnly
+                ? world.niriColumnSummaries(usesLiveBackingScale: niriColumnsForIPC) : [:],
+            niriColumnsAreFlexOnly: niriColumnsAreFlexOnly
         )
     }
 
@@ -61,7 +71,16 @@ enum SurfaceDerivation {
 
     @MainActor
     static func deriveBorder(world: WorldView) -> DesiredBorderSurface? {
-        deriveBorder(world: world, framePolicy: .complete)
+        var retainedBounds: SettledBorderBounds?
+        return deriveBorder(world: world, retainedBounds: &retainedBounds)
+    }
+
+    @MainActor
+    static func deriveBorder(
+        world: borrowing WorldView,
+        retainedBounds: inout SettledBorderBounds?
+    ) -> DesiredBorderSurface? {
+        deriveBorder(world: world, framePolicy: .complete, retainedBounds: &retainedBounds)
     }
 
     @MainActor
@@ -69,16 +88,18 @@ enum SurfaceDerivation {
         world: WorldView,
         previous: DesiredBorderSurface?
     ) -> DesiredBorderSurface? {
-        deriveBorder(world: world, framePolicy: .animation(previous: previous))
+        var retainedBounds: SettledBorderBounds?
+        return deriveBorder(world: world, framePolicy: .animation(previous: previous), retainedBounds: &retainedBounds)
     }
 
     @MainActor
     private static func deriveBorder(
-        world: WorldView,
-        framePolicy: BorderFramePolicy
+        world: borrowing WorldView,
+        framePolicy: BorderFramePolicy,
+        retainedBounds: inout SettledBorderBounds?
     ) -> DesiredBorderSurface? {
-        let config = world.borderConfig
-        guard config.enabled else { return nil }
+        let sharedConfig = world.borderConfig
+        guard sharedConfig.enabled else { return nil }
         guard let token = world.borderFocusToken,
               let entry = world.entry(for: token),
               entry.target.hostedMetadata?.role.isSheet != true
@@ -86,28 +107,38 @@ enum SurfaceDerivation {
             return nil
         }
         guard !world.hasPendingNativeFullscreenTransition(for: token) else { return nil }
-        guard !world.hasPendingWindowClose(for: entry) else { return nil }
+        let lifecycle = world.borderLifecycle
+        guard !lifecycle.hasPendingClose(for: entry) else { return nil }
         guard world.systemModalFocusToken != token else { return nil }
         let picture = world.edgePicturePresentation(for: entry)
         guard world.suppressedFocusToken != token,
               !world.hasPendingNativeFullscreenTransition(in: entry.workspaceId),
               !world.isWindowFullscreenInLayout(entry),
-              picture != nil || world.isManagedWindowDisplayable(entry),
+              picture != nil ||
+              (world.isManagedWindowDisplayable(entry) && !lifecycle.isSuppressedByOrderOut(for: entry)
+                  && !world.spaceTopology.isDesktopWindowCoveredByFullscreen(entry.windowId)),
               world.isWorkspaceVisible(entry.workspaceId)
         else {
             return nil
         }
-        guard let frame = picture?.frame ?? borderFrame(
-                  for: entry,
-                  world: world,
-                  policy: framePolicy
-              ),
+        let frame: CGRect? = if let picture {
+            picture.frame
+        } else {
+            borderFrame(
+                for: entry,
+                world: world,
+                lifecycle: lifecycle,
+                policy: framePolicy,
+                retainedBounds: &retainedBounds
+            )
+        }
+        guard let frame,
               frame.width > 0, frame.height > 0
         else {
             return nil
         }
         return DesiredBorderSurface(
-            token: entry.token, frame: frame, config: config,
+            token: entry.token, frame: frame, config: sharedConfig.applying(entry.mode),
             presentation: picture.map {
                 BorderPresentation(
                     windowId: $0.windowId, displayFrame: $0.displayFrame, scale: $0.scale,
@@ -120,16 +151,19 @@ enum SurfaceDerivation {
 
     @MainActor
     private static func borderFrame(
-        for entry: WindowState,
-        world: WorldView,
-        policy: BorderFramePolicy
+        for entry: borrowing WindowState,
+        world: borrowing WorldView,
+        lifecycle: borrowing WorldView.BorderLifecycle,
+        policy: BorderFramePolicy,
+        retainedBounds: inout SettledBorderBounds?
     ) -> CGRect? {
         switch policy {
         case .complete:
-            if world.hasMotion(in: entry.workspaceId), let planned = world.cachedBorderFrame(for: entry) {
-                return planned
+            if world.hasMotion(in: entry.workspaceId) {
+                if let planned = world.cachedBorderFrame(for: entry) { return planned }
+                return world.borderFrame(for: entry)
             }
-            return world.borderFrame(for: entry)
+            return world.settledBorderFrame(for: entry, lifecycle: lifecycle, retainedBounds: &retainedBounds)
         case let .animation(previous):
             if let cached = world.cachedBorderFrame(for: entry) {
                 return cached

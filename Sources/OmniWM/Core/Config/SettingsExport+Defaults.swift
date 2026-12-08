@@ -86,7 +86,8 @@ extension SettingsExport.MouseWarp {
         Self(
             margin: 1,
             enabled: true,
-            constrainToArrangement: false
+            constrainToArrangement: false,
+            crossingAlignment: .proportional
         )
     }
 }
@@ -201,7 +202,9 @@ extension SettingsExport.Borders {
             ),
             darkColor: nil,
             gradient: nil,
-            glow: nil
+            glow: nil,
+            floatingColor: nil,
+            floatingDarkColor: nil
         )
     }
 }

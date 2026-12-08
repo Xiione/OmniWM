@@ -11,15 +11,23 @@ extension NiriLayoutHandler {
         selectedNodeId: NodeId?,
         preferredFocusToken: WindowToken?
     ) {
-        let containerSizingStates = containerSizingStatesForMissingWindows(pass: pass)
-        _ = pass.engine.syncWindows(
-            pass.windowTokens,
-            in: pass.wsId,
-            selectedNodeId: selectedNodeId,
-            focusedToken: preferredFocusToken,
-            containerSizingStates: containerSizingStates,
-            unpositionedPlacements: unpositionedPlacements(pass: pass)
-        )
+        if !pass.engine.hasInitialPlacement(in: pass.wsId) {
+            let containerSizingStates = containerSizingStatesForMissingWindows(pass: pass)
+            _ = pass.engine.syncWindows(
+                pass.windowTokens,
+                in: pass.wsId,
+                selectedNodeId: selectedNodeId,
+                focusedToken: preferredFocusToken,
+                containerSizingStates: containerSizingStates,
+                unpositionedPlacements: unpositionedPlacements(pass: pass)
+            )
+        } else {
+            syncWindowsWithInitialPlacement(
+                pass,
+                selectedNodeId: selectedNodeId,
+                preferredFocusToken: preferredFocusToken
+            )
+        }
         for window in pass.windows {
             pass.engine.updateWindowConstraints(
                 for: window.token,
@@ -38,28 +46,54 @@ extension NiriLayoutHandler {
 
         var states: [WindowToken: NiriContainerSizingState]?
         for token in pass.windowTokens where pass.engine.findNode(for: token, in: pass.wsId) == nil {
-            let state: NiriContainerSizingState?
-            if let kept = keptPrimarySpanSizingState(for: token, pass: pass) {
-                state = kept
-            } else if let detached = controller.workspaceManager.restoreIntent(for: token)?
-                .detachedNiriContainerSizingState
-            {
-                state = detached
-            } else if let initial = controller.workspaceManager.admissionHints(for: token)?
-                .initialNiriContainerPrimarySpan
-            {
-                state = pass.engine.initialContainerSizingState(for: CGFloat(initial))
-            } else {
-                state = nil
-            }
-
-            guard let state else { continue }
+            guard let state = sizingStateForMissingWindow(token, pass: pass, controller: controller)
+            else { continue }
             if states == nil {
                 states = [:]
             }
             states?[token] = state
         }
         return states
+    }
+
+    private func syncWindowsWithInitialPlacement(
+        _ pass: NiriLayoutPass, selectedNodeId: NodeId?, preferredFocusToken: WindowToken?
+    ) {
+        guard let controller else { return }
+        let engine = pass.engine
+        let workspace = pass.wsId
+        let allowsInitialPlacement = engine.interactiveMove?.workspaceId != workspace
+            && engine.interactiveResize?.workspaceId != workspace
+            && !engine.isLiveColumnMoveActive(in: workspace)
+            && !engine.isLiveStackDropPending(in: workspace)
+            && !controller.workspaceManager.animationDriver.hasGesture(in: workspace)
+            && controller.layoutRefreshController.workspaceSwipe.flights[pass.monitor.id] == nil
+            && controller.workspaceManager.spaceTopology.isDisplayShowingFullscreenSpace(on: pass.monitor) != true
+        engine.syncWindowsWithInitialPlacement(
+            pass.windowTokens,
+            target: NiriInsertionTarget(
+                workspaceId: workspace,
+                selectedNodeId: selectedNodeId,
+                focusedToken: preferredFocusToken
+            ),
+            unpositionedPlacements: unpositionedPlacements(pass: pass),
+            allowsInitialPlacement: allowsInitialPlacement
+        ) { token in
+            sizingStateForMissingWindow(token, pass: pass, controller: controller)
+        }
+    }
+
+    private func sizingStateForMissingWindow(
+        _ token: WindowToken, pass: NiriLayoutPass, controller: WMController
+    ) -> NiriContainerSizingState? {
+        if let kept = keptPrimarySpanSizingState(for: token, pass: pass) { return kept }
+        if let detached = controller.workspaceManager.restoreIntent(for: token)?.detachedNiriContainerSizingState {
+            return detached
+        }
+        if let initial = controller.workspaceManager.admissionHints(for: token)?.initialNiriContainerPrimarySpan {
+            return pass.engine.initialContainerSizingState(for: CGFloat(initial))
+        }
+        return nil
     }
 
     private func keptPrimarySpanSizingState(
@@ -82,12 +116,14 @@ extension NiriLayoutHandler {
         controller: WMController
     ) -> NiriContainerSizingState? {
         guard controller.settings.niri.readsObservedWindowWidths else { return nil }
+        let takesSavedSizing = controller.workspaceManager.restoreIntent(for: token)?
+            .detachedNiriSizingIsSavedWidth == true
         let opening = engine.takeOpeningWindow(token)
         guard engine.keepsEnteringWindowWidth(
                   opening: opening,
-                  hasRuleWidth: controller.workspaceManager.admissionHints(for: token)?
+                  hasRuleWidth: takesSavedSizing || controller.workspaceManager.admissionHints(for: token)?
                       .initialNiriContainerPrimarySpan != nil,
-                  keepsExistingWidth: controller.settings.niri.keepExistingWindowWidth,
+                  keepsExistingWidth: controller.settings.niri.keepExistingWindowWidth && !takesSavedSizing,
                   in: workspaceId
               ),
               let entry = controller.workspaceManager.entry(for: token),
@@ -143,7 +179,11 @@ extension NiriLayoutHandler {
             resetViewportForSingleWindowFit(state: &state)
         }
 
-        let viewportNeedsRecalc = controller?.mouseEventHandler.holdsSelectionScroll(in: pass.wsId) == true
+        let preservesOverviewViewport = !preservedOverviewViewports.isEmpty
+            && preservedOverviewViewports.contains(pass.wsId)
+            && removal.removalResult.removedTokens.isEmpty
+        let viewportNeedsRecalc = preservesOverviewViewport
+            || controller?.mouseEventHandler.holdsSelectionScroll(in: pass.wsId) == true
             ? removal.removalResult.viewportNeedsRecalc
             : reconcileSelectionVisibility(
                 pass: pass, state: &state, removal: removal, snapshot: snapshot,

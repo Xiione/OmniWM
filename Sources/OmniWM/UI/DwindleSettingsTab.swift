@@ -7,24 +7,28 @@ struct DwindleSettingsTab: View {
     @Bindable var settings: SettingsStore
     @Bindable var controller: WMController
 
-    @State private var selectedMonitor: Monitor.ID?
+    @State private var selectedMonitor: MonitorOverrideTarget.ID?
     @State private var connectedMonitors: [Monitor] = Monitor.current()
 
     var body: some View {
+        let choices = MonitorOverrideTarget.choices(
+            monitors: connectedMonitors,
+            layers: [settings.dwindle.monitorOverrides]
+        )
+        let selected = choices.first { $0.id == selectedMonitor }
         Form {
             MonitorScopeSection(
-                selectedMonitor: $selectedMonitor,
-                monitors: connectedMonitors,
-                hasOverrides: { settings.dwindle.settings(for: $0) != nil },
+                selection: $selectedMonitor,
+                choices: choices,
+                rows: settings.dwindle.monitorOverrides,
+                field: .monitorDwindleOverrides,
                 reset: { monitor in
-                    settings.dwindle.remove(for: monitor)
+                    monitor.store(nil, in: &settings.dwindle.monitorOverrides)
                     controller.updateMonitorDwindleSettings()
                 }
             )
 
-            if let monitorId = selectedMonitor,
-               let monitor = connectedMonitors.first(where: { $0.id == monitorId })
-            {
+            if let monitor = selected {
                 MonitorDwindleSettingsSection(
                     settings: settings,
                     controller: controller,
@@ -38,7 +42,10 @@ struct DwindleSettingsTab: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear {
+        .onAppear { connectedMonitors = Monitor.current() }
+        .onReceive(NotificationCenter.default
+            .publisher(for: NSApplication.didChangeScreenParametersNotification))
+        { _ in
             connectedMonitors = Monitor.current()
         }
     }
@@ -52,6 +59,7 @@ private struct GlobalDwindleSettingsSection: View {
         Section("Dwindle Layout") {
             Toggle("Smart Split", isOn: Bindable(settings.dwindle).smartSplit)
                 .id("Smart Split")
+                .settingsField(.dwindleSmartSplit)
                 .onChange(of: settings.dwindle.smartSplit) { _, newValue in
                     controller.updateDwindleConfig(smartSplit: newValue)
                 }
@@ -59,9 +67,11 @@ private struct GlobalDwindleSettingsSection: View {
 
             Toggle("Move to Root: Stable", isOn: Bindable(settings.dwindle).moveToRootStable)
                 .id("Move to Root: Stable")
+                .settingsField(.dwindleMoveToRootStable)
             SettingsCaption(localized: "Keep window on same screen side when moving to root")
 
             SettingsSliderRow(
+                field: .init(.dwindleDefaultSplitRatio),
                 label: String(localized: "Default Split Ratio"),
                 value: Bindable(settings.dwindle).defaultSplitRatio,
                 range: 0.1 ... 1.9,
@@ -76,6 +86,7 @@ private struct GlobalDwindleSettingsSection: View {
             SettingsCaption(localized: "1.0 = equal split, <1.0 = first smaller, >1.0 = first larger")
 
             SettingsSliderRow(
+                field: .init(.dwindleSplitWidthMultiplier),
                 label: String(localized: "Split Width Multiplier"),
                 value: Bindable(settings.dwindle).splitWidthMultiplier,
                 range: 0.5 ... 2.0,
@@ -91,6 +102,7 @@ private struct GlobalDwindleSettingsSection: View {
 
             SingleWindowFitControls(
                 label: String(localized: "Single Window"),
+                field: .dwindleSingleWindowFit,
                 fit: settings.dwindle.singleWindowFit,
                 modes: SingleWindowFit.dwindleModes,
                 onChange: { newValue in
@@ -104,6 +116,7 @@ private struct GlobalDwindleSettingsSection: View {
 
             Toggle("Use Global Gap Settings", isOn: Bindable(settings.dwindle).useGlobalGaps)
                 .id("Use Global Gap Settings")
+                .settingsField(.dwindleUseGlobalGaps)
                 .onChange(of: settings.dwindle.useGlobalGaps) { _, _ in
                     controller.updateDwindleConfig()
                 }
@@ -116,27 +129,25 @@ private struct GlobalDwindleSettingsSection: View {
 private struct MonitorDwindleSettingsSection: View {
     @Bindable var settings: SettingsStore
     @Bindable var controller: WMController
-    let monitor: Monitor
-
-    private var monitorSettings: MonitorDwindleSettings {
-        settings.dwindle.settings(for: monitor) ?? MonitorDwindleSettings(
-            monitorName: monitor.name
-        )
-    }
+    let monitor: MonitorOverrideTarget
 
     private func updateSetting(_ update: (inout MonitorDwindleSettings) -> Void) {
-        var ms = monitorSettings
+        var ms = monitor
+            .settings(in: settings.dwindle.monitorOverrides) ?? MonitorDwindleSettings(monitorName: monitor.name)
         update(&ms)
-        settings.dwindle.update(ms, for: monitor)
+        monitor.store(ms.hasOverrides ? ms : nil, in: &settings.dwindle.monitorOverrides)
         controller.updateMonitorDwindleSettings()
     }
 
     var body: some View {
-        let ms = monitorSettings
+        let existing = monitor.settings(in: settings.dwindle.monitorOverrides)
+        let row = existing?.id.uuidString
+        let ms = existing ?? MonitorDwindleSettings(monitorName: monitor.name)
         let usesGlobalGaps = ms.useGlobalGaps ?? settings.dwindle.useGlobalGaps
 
         Section("Dwindle Layout") {
             OverridableToggle(
+                field: .init(.monitorDwindleOverrides, row: row, leaf: "smartSplit"),
                 label: String(localized: "Smart Split"),
                 value: ms.smartSplit,
                 globalValue: settings.dwindle.smartSplit,
@@ -146,6 +157,7 @@ private struct MonitorDwindleSettingsSection: View {
             SettingsCaption(localized: "Automatically choose split direction")
 
             OverridableSlider(
+                field: .init(.monitorDwindleOverrides, row: row, leaf: "defaultSplitRatio"),
                 label: String(localized: "Default Split Ratio"),
                 value: ms.defaultSplitRatio,
                 globalValue: settings.dwindle.defaultSplitRatio,
@@ -158,6 +170,7 @@ private struct MonitorDwindleSettingsSection: View {
             SettingsCaption(localized: "1.0 = equal split, <1.0 = first smaller, >1.0 = first larger")
 
             OverridableSlider(
+                field: .init(.monitorDwindleOverrides, row: row, leaf: "splitWidthMultiplier"),
                 label: String(localized: "Split Width Multiplier"),
                 value: ms.splitWidthMultiplier,
                 globalValue: settings.dwindle.splitWidthMultiplier,
@@ -171,6 +184,8 @@ private struct MonitorDwindleSettingsSection: View {
 
             SingleWindowFitControls(
                 label: String(localized: "Single Window"),
+                field: .monitorDwindleOverrides,
+                row: row,
                 fit: ms.singleWindowFit ?? settings.dwindle.singleWindowFit,
                 modes: SingleWindowFit.dwindleModes,
                 isOverridden: ms.singleWindowFit != nil,
@@ -179,6 +194,7 @@ private struct MonitorDwindleSettingsSection: View {
             )
 
             OverridableToggle(
+                field: .init(.monitorDwindleOverrides, row: row, leaf: "useGlobalGaps"),
                 label: String(localized: "Use Global Gap Settings"),
                 value: ms.useGlobalGaps,
                 globalValue: settings.dwindle.useGlobalGaps,
@@ -189,9 +205,10 @@ private struct MonitorDwindleSettingsSection: View {
         }
         .id("Dwindle Layout")
 
-        if !usesGlobalGaps {
+        if !usesGlobalGaps || (monitor.monitor == nil && ms.innerGap != nil) {
             Section("Dwindle Gaps") {
                 OverridableSlider(
+                    field: .init(.monitorDwindleOverrides, row: row, leaf: "innerGap"),
                     label: String(localized: "Inner Gap"),
                     value: ms.innerGap,
                     globalValue: settings.gaps.size,
