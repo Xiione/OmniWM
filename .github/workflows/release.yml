@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Prepare signed assets or publish a reviewed prepare run
+        description: Prepare signed assets, build an unsigned app, or publish a reviewed prepare run
         required: true
         type: choice
-        options: [prepare, publish]
+        options: [prepare, unsigned, publish]
         default: prepare
       version:
         description: Release version, such as 0.7.4
@@ -47,7 +47,7 @@ env:
 jobs:
   validate:
     name: Validate release request
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ${{ inputs.mode == 'unsigned' && 'ubuntu-latest' || 'blacksmith-2vcpu-ubuntu-2604' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -73,7 +73,7 @@ jobs:
             exit 1
           fi
           case "$MODE" in
-            prepare)
+            prepare|unsigned)
               if [[ -n "$PREPARE_RUN_ID" || -n "$RELEASE_NOTES" ]]; then
                 echo '::error::prepare_run_id and notes are publish-only inputs.'
                 exit 1
@@ -86,14 +86,16 @@ jobs:
               fi
               ;;
             *)
-              echo '::error::mode must be prepare or publish.'
+              echo '::error::mode must be prepare, unsigned, or publish.'
               exit 1
               ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.mode != 'unsigned'
         with:
           persist-credentials: false
       - name: Check owner approvals and branch protection
+        if: inputs.mode != 'unsigned'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 Scripts/release-ci-policy.py
@@ -121,6 +123,39 @@ jobs:
           PREPARE_RUN_URL: ${{ steps.artifact.outputs.run_url }}
           RELEASE_NOTES: ${{ inputs.notes }}
         run: python3 Scripts/release-ci-review.py "$RUNNER_TEMP/release-review"
+
+  unsigned:
+    name: Build app for local signing
+    needs: validate
+    if: inputs.mode == 'unsigned'
+    runs-on: ${{ vars.OMNIWM_CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-6vcpu-macos-27' || 'xcode-27' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-swift
+      - uses: ./.github/actions/setup-lix
+        with:
+          make-target: setup
+      - name: Package the release build for local signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          plutil -replace CFBundleShortVersionString -string "$VERSION" Info.plist
+          Scripts/package-app.sh release false
+          ditto -c -k --keepParent dist/OmniWM.app "dist/OmniWM-v$VERSION-unsigned.zip"
+      - name: Upload unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: omniwm-unsigned-v${{ inputs.version }}
+          path: dist/OmniWM-v${{ inputs.version }}-unsigned.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
 
   ghostty:
     name: Build latest GhosttyKit for Apple Silicon

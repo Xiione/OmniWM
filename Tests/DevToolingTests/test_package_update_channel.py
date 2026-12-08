@@ -66,12 +66,12 @@ class PackageUpdateChannelTests(unittest.TestCase):
         path.write_text("#!/bin/bash\nset -eu\n" + source)
         path.chmod(0o755)
 
-    def package(self, tag=None):
+    def package(self, tag=None, signing="true"):
         environment = dict(self.environment)
         if tag is not None:
             environment["OMNIWM_CANARY_TAG"] = tag
         return subprocess.run(
-            ["bash", str(self.root / "Scripts/package-app.sh"), "release", "true"],
+            ["bash", str(self.root / "Scripts/package-app.sh"), "release", signing],
             cwd=self.root, env=environment, text=True, capture_output=True,
         )
 
@@ -102,6 +102,16 @@ class PackageUpdateChannelTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("invalid Canary release tag", result.stderr)
         self.assertFalse((self.root / "dist").exists())
+
+    def test_unsigned_release_packages_the_app_without_signing_or_notarizing(self):
+        for tool in ("codesign", "spctl", "syspolicy_check", "xcrun"):
+            self.command(self.root / "tools" / tool, "exit 99\n")
+
+        result = self.package(signing="false")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.packaged_info()["CFBundleShortVersionString"], "0.7.6")
+        self.assertTrue((self.root / "dist/OmniWM.app/Contents/MacOS/OmniWM").is_file())
 
 
 if __name__ == "__main__":
