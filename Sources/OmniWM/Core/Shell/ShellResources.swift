@@ -15,6 +15,7 @@ final class ShellResources {
     let media: MediaController?
     let calendar: CalendarController?
     let devices = ShellDevices()
+    let stats: ShellStatsReaders
     let notifications: ShellNotificationsController
     var resourceImages: ShellResourceImages?
     let keepAwake: @MainActor (ShellAwakeCommand) -> Void
@@ -35,6 +36,7 @@ final class ShellResources {
         media: MediaController? = nil,
         calendar: CalendarController? = nil,
         notifications: ShellNotificationsController? = nil,
+        stats: ShellStatsReaders = ShellStatsReaders(),
         windowIcon: @escaping @MainActor (String) -> NSImage? = { _ in nil },
         processIcon: @escaping @MainActor (pid_t) -> NSImage? = { NSRunningApplication(processIdentifier: $0)?.icon },
         iconOverride: @escaping @MainActor (String) -> NSImage? = { _ in nil },
@@ -45,6 +47,7 @@ final class ShellResources {
         self.media = media
         self.calendar = calendar
         self.notifications = notifications ?? ShellNotificationsController()
+        self.stats = stats
         self.windowIcon = windowIcon
         self.processIcon = processIcon
         self.iconOverride = iconOverride
@@ -79,5 +82,50 @@ final class ShellResources {
             .map { NSWorkspace.shared.icon(forFile: $0.path) }
         icons[bundleId] = .some(icon)
         return icon
+    }
+}
+
+extension ShellResources {
+    func perform(_ action: consuming ShellAction) {
+        switch action {
+        case let .volume(command): ShellAudio.perform(command, appVolumes: appVolumes)
+        case let .microphone(command): ShellAudio.perform(command)
+        case let .brightness(command): devices.brightness.perform(command)
+        case let .nightShift(command): devices.nightShift.perform(command)
+        case let .awake(command): keepAwake(command)
+        case let .media(command): media?.perform(command)
+        case let .calendar(command): calendar?.perform(command)
+        case let .reminders(command): calendar?.perform(command)
+        case let .notifications(command): _ = performNotificationCommand(command)
+        case let .inputSource(command): devices.inputSource.perform(command)
+        case let .wifi(command): devices.perform(command)
+        case let .bluetooth(command): devices.bluetooth.perform(command)
+        case let .session(command): ShellSession.perform(command)
+        case let .appearance(command):
+            if !command.perform(), let url = ShellSettingsPane.appearance.url {
+                NSWorkspace.shared.open(url)
+            }
+        case let .settings(pane):
+            if let url = pane.url {
+                NSWorkspace.shared.open(url)
+            }
+        case .wm,
+             .toggle,
+             .trigger: break
+        }
+    }
+
+    func performNotificationCommand(_ command: ShellNotificationsCommand) -> Bool {
+        switch command {
+        case .refresh:
+            notifications.refresh()
+            return true
+        case let .open(bundle):
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return false }
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            return true
+        default:
+            return notifications.perform(command)
+        }
     }
 }

@@ -3,6 +3,7 @@
 
 import AppKit
 import Foundation
+import Synchronization
 
 struct LayoutWindowSnapshot {
     let token: WindowToken
@@ -103,6 +104,10 @@ struct NiriWorkspaceSnapshot {
     let isActiveWorkspace: Bool
     let quietArrivalTokens: Set<WindowToken>
     var edgePictures: NiriEdgePictureState = .none
+
+    var showsSharedEdgePreviews: Bool {
+        monitor.orientation == .horizontal && edgePictures.isAvailable
+    }
 }
 
 struct DwindleWorkspaceSnapshot {
@@ -168,6 +173,19 @@ struct FrameMutationComponents: OptionSet, Equatable, Hashable, Sendable {
     static let all: Self = [.position, .size]
 }
 
+struct WidthPresetGeneration: Equatable, Sendable {
+    private static let sequence = Atomic<UInt64>(0)
+    static let none = Self(value: 0)
+
+    private let value: UInt64
+
+    static func next() -> Self {
+        let value = sequence.wrappingAdd(1, ordering: .relaxed).newValue
+        precondition(value != 0)
+        return Self(value: value)
+    }
+}
+
 struct LayoutFrameChange {
     let token: WindowToken
     let frame: CGRect
@@ -175,6 +193,7 @@ struct LayoutFrameChange {
     let forceApply: Bool
     let allowsTerminalRecovery: Bool
     let allowsPostConfirmationReversion: Bool
+    let widthPresetGeneration: WidthPresetGeneration
 
     init(
         token: WindowToken,
@@ -182,7 +201,8 @@ struct LayoutFrameChange {
         components: FrameMutationComponents = .all,
         forceApply: Bool,
         allowsTerminalRecovery: Bool = false,
-        allowsPostConfirmationReversion: Bool = false
+        allowsPostConfirmationReversion: Bool = false,
+        widthPresetGeneration: WidthPresetGeneration = .none
     ) {
         self.token = token
         self.frame = frame
@@ -190,6 +210,7 @@ struct LayoutFrameChange {
         self.forceApply = forceApply
         self.allowsTerminalRecovery = allowsTerminalRecovery
         self.allowsPostConfirmationReversion = allowsPostConfirmationReversion
+        self.widthPresetGeneration = widthPresetGeneration
     }
 
     func writing(_ frame: CGRect, components: FrameMutationComponents) -> Self {
@@ -199,7 +220,8 @@ struct LayoutFrameChange {
             components: components,
             forceApply: forceApply,
             allowsTerminalRecovery: allowsTerminalRecovery,
-            allowsPostConfirmationReversion: allowsPostConfirmationReversion && components == .all
+            allowsPostConfirmationReversion: allowsPostConfirmationReversion && components == .all,
+            widthPresetGeneration: widthPresetGeneration
         )
     }
 }
@@ -242,6 +264,7 @@ struct WorkspaceLayoutDiff {
     var restoreChanges: [LayoutRestoreChange] = []
     var deferredHides: [LayoutDeferredHide] = []
     var edgeHiddenFrames: [WindowToken: CGRect] = [:]
+    var showsSharedEdgePreviews = false
     var picturePreparation: NiriPicturePreparation?
     var nativeFullscreenSlots: [WindowToken: NativeFullscreenSlotProjection] = [:]
     var tabRailGeometryCommands: [TabRailGeometryCommand] = []

@@ -325,6 +325,7 @@ extension ShellWidgetSurface {
         let local = layoutPoint(point, in: target, presentation: presentation)
         var event = event
         event.grantsFlexCommand = nativeMouse && allowsFlexCommands
+        event.mouseClick = nativeMouse
         event.x = Double(local.x)
         event.y = Double(local.y)
         onAction?(ShellClick(
@@ -398,9 +399,11 @@ extension ShellWidgetSurface {
         guard target != previewed || frame != previewFrame else { return }
         previewed = target
         previewFrame = frame
-        onPreview?(target.slot >= 0
-            ? ShellPreviewEvent(target: layout.core.content(of: target).target, anchor: anchor(of: target))
-            : ShellPreviewEvent(target: 0, anchor: nil))
+        onPreview?(
+            target.slot >= 0
+                ? ShellPreviewEvent(target: layout.core.content(of: target).target, anchor: anchor(of: target))
+                : ShellPreviewEvent(target: 0, anchor: nil)
+        )
     }
 
     private func updateTooltip(at point: CGPoint?) {

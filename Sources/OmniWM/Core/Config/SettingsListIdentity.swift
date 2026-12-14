@@ -93,7 +93,8 @@ enum SettingsListIdentity {
 
     static func key(for row: SettingsLuauValue, in path: [String]) -> SettingsLuauValue {
         if case let .string(id) = row["id"] {
-            if path == ["appTheming", "custom"] || path == ["hotkeys"] { return .string(id) }
+            if path == ["hotkeys"] { return .string(HotkeyBindingRegistry.canonicalizeSavedID(id)) }
+            if path == ["appTheming", "custom"] { return .string(id) }
             return .string(UUID(uuidString: id)?.uuidString ?? id)
         }
         if path == ["monitorOrientationOverrides"] || (path.first == "routing" && path.last == "monitors") {
@@ -106,11 +107,17 @@ enum SettingsListIdentity {
         case ["shellPermissions", "widgets"]:
             return .list([row["role"], row["name"], row["source"]].compactMap { $0 })
         case ["shellPermissions", "programs"]:
-            return .list([row["name"], row["source"], row["command"]].compactMap { $0 })
+            let declaration = [row["name"], row["source"], row["command"]].compactMap { $0 }
+            return .list(declaration + [
+                .list([row["version"]].compactMap { $0 }), .list([row["payload"]].compactMap { $0 })
+            ])
+        case ["shellPermissions", "links"]:
+            return .list([row["role"], row["name"], row["source"]].compactMap { $0 })
         default:
             guard case let .string(text) = row else { return row }
             if path.first == "statusMenu" || path == ["workspaceBar", "excludedBundleIDs"] ||
-                path == ["hiddenBar", "hiddenBundleIDs"] || path.starts(with: ["shellPermissions", "widgets"])
+                path == ["hiddenBar", "hiddenBundleIDs"] || path == ["hiddenBar", "nativeMenuBundleIDs"] ||
+                path.starts(with: ["shellPermissions", "widgets"])
             { return .string(SettingsLuauDocument.rowKey(text, in: path)) }
             return row
         }

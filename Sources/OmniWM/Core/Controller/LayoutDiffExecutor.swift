@@ -79,7 +79,8 @@ final class LayoutDiffExecutor {
                 window: axRef,
                 frame: change.frame,
                 components: change.components,
-                allowsPostConfirmationReversion: change.allowsPostConfirmationReversion
+                allowsPostConfirmationReversion: change.allowsPostConfirmationReversion,
+                widthPresetGeneration: change.widthPresetGeneration
             )
             if change.allowsTerminalRecovery {
                 terminalRecoveryFrameUpdates.append(frameUpdate)

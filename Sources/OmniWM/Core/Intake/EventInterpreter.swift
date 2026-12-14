@@ -47,7 +47,7 @@ final class EventInterpreter: EventIntakeSink {
             handleAXWindowIntakeEvent(event, sequence: stamped.seq, controller: controller)
 
         case let .cgs(event):
-            controller.axEventHandler.handleCGSEvent(event)
+            controller.axEventHandler.handleCGSEvent(event, sequence: stamped.seq)
 
         case let .hotkeyInvocation(invocation):
             handleHotkeyInvocation(invocation, sequence: stamped.seq, controller: controller)
@@ -68,6 +68,8 @@ final class EventInterpreter: EventIntakeSink {
         case .leftMouseDown,
              .leftMouseUp,
              .mouseDragged,
+             .modifierMouseResizeDragged,
+             .modifierMouseResizeReleased,
              .mouseMoved,
              .mouseScroll:
             handleMouseIntakeEvent(stamped.event, handler: controller.mouseEventHandler)
@@ -101,6 +103,12 @@ final class EventInterpreter: EventIntakeSink {
 
         case let .mouseDragged(button, location):
             handler.dispatchQueuedMouseDragged(at: location, button: button)
+
+        case let .modifierMouseResizeDragged(location):
+            handler.queueModifierMouseResize(at: location)
+
+        case let .modifierMouseResizeReleased(location):
+            handler.endModifierMouseResize(at: location)
 
         case let .mouseMoved(location, modifiersRawValue, windowIdUnderPointer):
             handler.dispatchMouseMoved(

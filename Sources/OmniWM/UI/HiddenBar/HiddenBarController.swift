@@ -214,18 +214,13 @@ final class HiddenBarController {
                     self?.iconCache.replaceResolvedItems([key.bundleID: items])
                 }
             },
-            release: { [weak self] disposition in self?.releaseMenuReveal(key.bundleID, disposition: disposition) },
+            release: { [weak self] in self?.releaseMenuReveal(key.bundleID) },
             onOpen: retryingWithMenuAccess(key, onOpen: onOpen)
         )
     }
 
-    private func releaseMenuReveal(
-        _ bundleID: String,
-        disposition: HiddenBarMenuSession.RevealDisposition = .conceal
-    ) {
-        if disposition == .conceal {
-            concealRevealed([bundleID])
-        }
+    private func releaseMenuReveal(_ bundleID: String) {
+        concealRevealed([bundleID])
         if !temporarilyRevealed.isEmpty {
             reconcealment.schedule(intervalSeconds: settings.hiddenBar.resolvedRehideIntervalSeconds)
         }
@@ -391,7 +386,7 @@ extension HiddenBarController {
         finishActivation(activation)
     }
 
-    private func temporarilyReveal(_ bundleID: String, ownerPID: pid_t, withMenuAccess: Bool = false) -> Bool {
+    func temporarilyReveal(_ bundleID: String, ownerPID: pid_t, withMenuAccess: Bool = false) -> Bool {
         guard settings.effectiveHiddenBarEnabled, hider.available else { return false }
         let hidden = Set(settings.hiddenBar.hiddenBundleIDs)
         let snapshot = HiddenBarRunningAppsSnapshot.current()

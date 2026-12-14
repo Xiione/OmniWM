@@ -107,6 +107,7 @@ struct WorldView {
     }
 
     func tabRailInfos() -> [TabRailInfo] {
+        guard controller.settings.tabRailModeUntracked != .hidden else { return [] }
         var infos = controller.niriLayoutHandler.desiredTabRailInfos()
         infos.append(contentsOf: controller.dwindleLayoutHandler.desiredTabRailInfos())
         return infos
@@ -429,7 +430,7 @@ extension WorldView {
         let layout = manager.activeLayoutKind(for: workspace.id)
         if layout == .niri {
             for (index, column) in manager.layoutTopology(for: workspace.id).columns.enumerated() {
-                for tile in column.tiles {
+                for tile in NiriMemberOrder.screenOrder(column.tiles) {
                     if let entry = remaining.removeValue(forKey: tile.token) {
                         windows.append(islandWindow(entry, column: index + 1))
                     }
@@ -484,7 +485,7 @@ extension WorldView {
         }
         let cache = controller.appInfoCache
         let info = cache.hasCachedInfo(for: entry.pid) ? cache.info(for: entry.pid) : nil
-        let name = info?.name ?? String(localized: "Unknown")
+        let name = info?.name ?? "Unknown"
         let title = AXWindowService.cachedTitle(windowId: UInt32(entry.windowId))
             ?? entry.managedReplacementMetadata?.title
         return IslandNavigationSnapshot.Window(

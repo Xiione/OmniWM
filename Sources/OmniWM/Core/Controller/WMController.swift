@@ -8,9 +8,6 @@ import OmniWMIPC
 @MainActor @Observable
 final class WMController {
     var isEnabled: Bool = true
-    var commandsEnabled: Bool {
-        _isEnabled
-    }
 
     var hotkeysEnabled: Bool = true
     private(set) var desiredEnabled: Bool = true
@@ -36,17 +33,16 @@ final class WMController {
         didSet { registeredEventInput?.session = scriptSession }
     }
 
-    @ObservationIgnored
-    weak var registeredEventInput: ConfigScriptEventInput?
-
+    @ObservationIgnored weak var registeredEventInput: ConfigScriptEventInput?
     @ObservationIgnored var initialPlacementPolicies = ConfigPlacementPolicies()
     var configScript: ConfigScriptController?
     let configScriptLoader = ConfigScriptLoader()
+    @ObservationIgnored lazy var flexRecipeStore = FlexRecipeStore.shared(for: settings)
     func enqueueConfigFunction(_ function: Int) -> ExternalCommandResult {
         do {
             return try ConfigScriptController.enqueue(function, from: &_configScript, controller: self)
         } catch {
-            _configScript?.publishCallbackDiagnostic(error.diagnostic)
+            _configScript?.publishEnqueueRefusal(error)
             return .windowActionFailed
         }
     }
@@ -65,6 +61,7 @@ final class WMController {
     let secureInputMonitor = SecureInputMonitor()
     let secureInputIndicator = SecureInputIndicatorController()
     let lockScreenObserver = LockScreenObserver()
+    @ObservationIgnored var displaysAsleep = false
     var isLockScreenActive: Bool = false {
         didSet {
             guard oldValue != isLockScreenActive else { return }
@@ -333,6 +330,10 @@ final class WMController {
 }
 
 extension WMController {
+    var commandsEnabled: Bool {
+        _isEnabled
+    }
+
     func setSurfaceReconcilerForTesting(_ reconciler: SurfaceReconciler) {
         surfaceReconciler = reconciler
     }
@@ -396,9 +397,7 @@ extension WMController {
             enabled: settings.borders.enabled,
             width: CGFloat(settings.borders.width)
         )
-        if !current.enabled {
-            surfaceReconciler.cleanupBorder()
-        }
+        applySurfaceBorderSettings(bordersEnabled: current.enabled)
         let previous = appliedBorderLayoutConfig
         appliedBorderLayoutConfig = current
         let clearanceChanged = workspaceManager.monitors.contains { monitor in
@@ -444,6 +443,7 @@ extension WMController {
     ) {
         pruneEdgePictures()
         layoutRefreshController.workspaceSwipe.handleInvalidation(workspaceId: workspaceId, domains: domains)
+        surfaceReconciler.noteInactiveDimmingInvalidation(domains)
         surfaceReconciler.noteInvalidation(surfaceScope)
         guard domains.contains(.workspace) || domains.contains(.fullscreen) else { return }
         guard runtimeFrameJobCancellationSuppressionDepth == 0 else { return }

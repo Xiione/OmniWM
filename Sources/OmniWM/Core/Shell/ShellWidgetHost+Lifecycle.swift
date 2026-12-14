@@ -8,7 +8,7 @@ import OmniWMScriptHost
 
 extension ShellWidgetHost {
     func start() {
-        guard !started else { return }
+        guard !started, !configurationCoordinator.packageAdmissionHeld else { return }
         do {
             try SettingsFileAccess.ensureDirectoryExists(at: widgetsDirectory)
         } catch {
@@ -43,7 +43,9 @@ extension ShellWidgetHost {
             self?.receive(batch)
         }
         observation = ShellDirectoryObservation(watchLinks: true) { [weak self] in
-            self?.rescan()
+            guard let self, !configurationCoordinator.packageAdmissionHeld else { return }
+            onSourceFilesChanged?()
+            rescan()
         }
         observeSystem()
         rescan(reusing: inputs.versions)
@@ -58,17 +60,6 @@ extension ShellWidgetHost {
             Task { @MainActor [weak self] in
                 self?.shadersChanged()
             }
-        }
-        displaySleepObservers = [
-            (NSWorkspace.screensDidSleepNotification, true),
-            (NSWorkspace.screensDidWakeNotification, false)
-        ].map { name, asleep in
-            NSWorkspace.shared.notificationCenter
-                .addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.setDisplaysAsleep(asleep)
-                    }
-                }
         }
         systemColorsObserver = NotificationCenter.default.addObserver(
             forName: NSColor.systemColorsDidChangeNotification,
@@ -88,7 +79,7 @@ extension ShellWidgetHost {
         stopConfiguration()
         feed?.stop()
         feed = nil
-        latestData.publish(ShellWidgetData())
+        latestData.reset()
         observation?.cancel()
         observation = nil
         if let systemColorsObserver {
@@ -99,8 +90,6 @@ extension ShellWidgetHost {
             NotificationCenter.default.removeObserver(powerStateObserver)
             self.powerStateObserver = nil
         }
-        displaySleepObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
-        displaySleepObservers = []
         displaysAsleep = false
         outbox = nil
         closePopout()
@@ -124,12 +113,21 @@ extension ShellWidgetHost {
         desiredIslands = []
         islandData = [:]
         widgets.removeAll()
+        linkApprovals = []
         publishHostDemands(0)
+        publishStatusItemsDemand()
         publishToggleNames()
         bars = [:]
         hasBarComponentPackages = false
         placedSlots = [:]
+        clearPermissionApprovals()
+    }
+
+    private func clearPermissionApprovals() {
         networkApprovals = [:]
+        hiddenBarMenuProgramKeys = []
+        hiddenBarMenuHosts = []
+        hiddenBarMenuNetworkSubject = nil
         providerApprovals = [:]
     }
 
@@ -188,7 +186,7 @@ extension ShellWidgetHost {
         reloadConfiguration: Bool = true, reusing inputs: SettingsFileVersions? = nil,
         barSnapshot: [ShellBarKey: ShellBarData]? = nil
     ) {
-        guard started, outbox != nil else { return }
+        guard started, outbox != nil, !configurationCoordinator.packageAdmissionHeld else { return }
         let (packages, directories) = discoverPackages()
         hasBarComponentPackages = packages.values.contains { $0.lastPathComponent == ShellComponentCatalog.sourceName }
         let barSnapshot = packages.isEmpty ? [:] : barSnapshot ?? barData()
@@ -319,7 +317,6 @@ extension ShellWidgetHost {
                 directory.appendingPathComponent("widgets", isDirectory: true),
                 directory.appendingPathComponent("shaders", isDirectory: true),
                 directory.appendingPathComponent("fonts", isDirectory: true),
-                directory.appendingPathComponent(ShellStrings.folder, isDirectory: true),
                 themes
             ] + files.filter { $0.pathExtension == "luau" }
         }
@@ -362,10 +359,11 @@ extension ShellWidgetHost {
         if widgets.isEmpty {
             feed?.stop()
             feed = nil
-            latestData.publish(ShellWidgetData())
+            latestData.reset()
         } else if feed == nil {
             let feed = ShellDataFeed(
                 permissions: permissions,
+                stats: resources.stats,
                 appVolumes: resources.appVolumes,
                 media: resources.media,
                 calendar: resources.calendar,
@@ -393,11 +391,13 @@ extension ShellWidgetHost {
         self.locked = locked
         feed?.setPaused(isPaused)
         pauseBarShaders()
+        publishStatusItemsDemand()
     }
 
-    private func setDisplaysAsleep(_ asleep: Bool) {
+    func setDisplaysAsleep(_ asleep: Bool) {
         displaysAsleep = asleep
         feed?.setPaused(isPaused)
         pauseBarShaders()
+        publishStatusItemsDemand()
     }
 }

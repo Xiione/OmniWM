@@ -57,23 +57,6 @@ struct ShellConfig: Equatable {
     var styleDrawers: Set<String> = []
     var island: ShellIslandConfig?
 
-    static func bundledWidget(_ name: String) -> URL? {
-        isName(name) ? ShellDefaults.bundledFile("widgets/\(name)/init.luau") : nil
-    }
-
-    func widget(_ name: String) -> URL? {
-        Self.isName(name) ? file("widgets/\(name)/init.luau") : nil
-    }
-
-    func builtInWidget(_ name: String, replacing source: URL) -> URL? {
-        guard Self.isName(name) else { return nil }
-        let managed = directories.last?.appendingPathComponent("widgets/\(name)/init.luau")
-        return [Self.bundledWidget(name), managed].lazy.compactMap(\.self).first {
-            $0.standardizedFileURL != source.standardizedFileURL
-                && FileManager.default.fileExists(atPath: $0.path)
-        }
-    }
-
     func file(_ path: String, exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL? {
         directories.lazy
             .map { $0.appendingPathComponent(path) }
@@ -133,6 +116,7 @@ extension ShellConfig {
 
     static func load(
         _ shellDirectory: URL, profile: String? = nil, personal: [String: SettingsLuauValue]? = nil,
+        stagedStyle: URL? = nil,
         skippingBrokenLayers: Bool = false, problems: inout [String], inputs: inout SourceFiles
     ) -> ShellConfig? {
         var config = ShellConfig()
@@ -140,7 +124,13 @@ extension ShellConfig {
             (skippingBrokenLayers ? [:] : nil)
         else { return nil }
         if let profile { top["profile"] = .string(profile) }
-        selectProfile(top, in: shellDirectory, for: &config, inputs: &inputs, &problems)
+        if let profile, let stagedStyle, ShellProfiles.isStyleName(profile) {
+            config.profile = profile
+            config.directories = directories(for: profile, in: shellDirectory)
+            config.directories[1] = stagedStyle
+        } else {
+            selectProfile(top, in: shellDirectory, for: &config, inputs: &inputs, &problems)
+        }
         var table: [String: SettingsLuauValue] = [:]
         for directory in config.directories.reversed() where directory != shellDirectory {
             guard let next = layer(in: directory, packageRoot: directory, files: &inputs, &problems) ??
@@ -273,32 +263,6 @@ extension ShellConfig {
             report("shell.luau: \(profilesKey) must be a table of profile settings", &problems)
         }
         return own
-    }
-
-    private static func selectProfile(
-        _ top: [String: SettingsLuauValue],
-        in shellDirectory: URL,
-        for config: inout ShellConfig, inputs: inout SourceFiles,
-        _ problems: inout [String]
-    ) {
-        if case let .string(name)? = top["profile"] {
-            if inputs.versions != nil, isName(name) {
-                let folder = shellDirectory.appendingPathComponent(name)
-                inputs.observe(folder)
-                inputs.observe(folder.appendingPathComponent(ShellStyleManifest.fileName))
-            }
-            if let problem = ShellProfiles.problem(selecting: name, in: shellDirectory) {
-                report("\(problem), using \(ShellDefaults.profile)", &problems)
-            } else {
-                config.profile = name
-            }
-        }
-        config.directories = directories(for: config.profile, in: shellDirectory)
-    }
-
-    static func directories(for profile: String, in shellDirectory: URL) -> [URL] {
-        let names = profile == ShellDefaults.profile ? [profile] : [profile, ShellDefaults.profile]
-        return [shellDirectory] + names.map { shellDirectory.appendingPathComponent($0, isDirectory: true) }
     }
 
     private static func applyWidgetSettings(
@@ -459,7 +423,7 @@ extension ShellConfig {
         {
             bar.notificationBadges = value
         } else if key == "revealModifier", case let .string(raw) = node,
-                  let value = WorkspaceBarRevealModifier(rawValue: raw)
+                  let value = ModifierChord(rawValue: raw)
         {
             bar.revealModifier = value
         } else {

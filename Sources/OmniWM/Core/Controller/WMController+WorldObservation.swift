@@ -15,19 +15,14 @@ extension WMController {
         {
             columnModeToast.hide()
         }
-        switch surfaceScope {
-        case .full:
-            surfaceReconciler.noteWorldChanged()
+        surfaceReconciler.noteSessionStateChanged(surfaceScope)
+        if surfaceScope == .full {
             windowSwitcherControllerStorage?.refreshWindows()
-        case .border,
-             .layoutEdge:
-            surfaceReconciler.noteBorderChanged()
-        case .bars:
-            surfaceReconciler.noteInvalidation(.bars)
         }
         let changeSet = focusNotificationDispatcher.notifyFocusChangesIfNeeded()
         let selectionChanged = changeSet.workspaceChanged || changeSet.monitorChanged
         if selectionChanged {
+            mouseEventHandler.cancelModifierMouseResize(settles: false)
             deferredNativeFullscreenFocus = nil
         }
         if statusBarRefreshIsEnabled {

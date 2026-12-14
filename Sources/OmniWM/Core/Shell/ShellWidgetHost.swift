@@ -24,6 +24,13 @@ struct ShellCommandOrigin {
     var widget: String?
     var command: String?
     var island = false
+    var isCurrent: (@MainActor @Sendable () -> Bool)?
+    var report: (@MainActor @Sendable (String) -> Void)?
+}
+
+enum StatusItemClickMode: String, Sendable {
+    case menu
+    case native
 }
 
 enum ShellRequest: Equatable, Sendable {
@@ -35,6 +42,7 @@ enum ShellRequest: Equatable, Sendable {
     case menu(MenuContent)
     case moveFocusedWindow(target: String)
     case hiddenBarActivate(item: String)
+    case statusItemActivate(target: String, mode: StatusItemClickMode, reanchor: Bool)
 
     init?(words: [String]) {
         if words == ["shell", "menu"] {
@@ -45,6 +53,16 @@ enum ShellRequest: Equatable, Sendable {
             self = .menu(.application)
         } else if words.count == 3, words[0] == "hidden-bar", words[1] == "activate" {
             self = .hiddenBarActivate(item: words[2])
+        } else if words.count >= 3, words.count <= 5, words[0] == "status-item", words[1] == "activate" {
+            let mode: StatusItemClickMode
+            if words.count >= 4 {
+                guard let choice = StatusItemClickMode(rawValue: words[3]) else { return nil }
+                mode = choice
+            } else {
+                mode = .menu
+            }
+            let reanchor = words.count >= 5 ? words[4] != "0" : true
+            self = .statusItemActivate(target: words[2], mode: mode, reanchor: reanchor)
         } else if words.first == "window" {
             guard let request = IPCWindowRequest(actionWords: Array(words.dropFirst())) else { return nil }
             self = .window(request)
@@ -259,6 +277,7 @@ final class ShellWidgetHost {
         var mailbox: AsyncStream<ShellWidgetMessage>.Continuation?
         var generation = 0
         var loadingGeneration = 0
+        var loadingAdmissionGeneration: UInt64 = 0
         var renderedGeneration = 0
         var renderedEpoch = 0
         var fingerprint: [String: SettingsFileAccess.Fingerprint] = [:]
@@ -273,6 +292,8 @@ final class ShellWidgetHost {
         var assetPackages: [String: URL] = [:]
         var declaredHosts: Set<String> = []
         var componentDescriptors: [ShellComponentDescriptor] = []
+        var rootConsent: ShellConsentIdentity?
+        var rootNetworkSubject: ShellNetworkSubject?
         let isBarComponent: Bool
 
         init(name: String, sourceURL: URL) {
@@ -286,7 +307,15 @@ final class ShellWidgetHost {
     let widgetsDirectory: URL
     let resources: ShellResources
     let resourceStore: ShellResourceStore
-    lazy var desktopServices = ShellDesktopServices(resources: resourceStore)
+    private let desktopPresentations: ShellDesktopPresentations?
+    lazy var desktopServices: ShellDesktopServices = {
+        let services = ShellDesktopServices(
+            resources: resourceStore, presentations: desktopPresentations ?? ShellDesktopPresentations()
+        )
+        services.linkAccess = { [weak self] consent in self?.allowsLink(consent) ?? false }
+        return services
+    }()
+
     lazy var dropIngress = ShellDropIngress(resources: resourceStore)
     let focusPolicyEngine: FocusPolicyEngine?
     let sessionToken: String
@@ -299,7 +328,12 @@ final class ShellWidgetHost {
         didSet { if providerApprovals != oldValue { onApprovalsChange?() } }
     }
 
+    var linkApprovals: Set<ShellWidgetPrincipal> = [] {
+        didSet { if linkApprovals != oldValue { onApprovalsChange?() } }
+    }
+
     var onApprovalsChange: (@MainActor () -> Void)?
+    weak var desktopPrompts: ShellPermissionPrompts?
     var config = ShellConfig()
     let configurationCatalogLoader = ShellConfigurationCatalogLoader()
     var configurationCatalog: ShellConfigurationCatalog?
@@ -331,6 +365,7 @@ final class ShellWidgetHost {
     var demandsWindowTitles = false
     var demandsBarWindowLayout = false
     var demandsVisibleContainers = false
+    var shownStatusItems: Set<String> = []
     var layoutGeneration: UInt64 = 0
     var widgets: [String: WidgetState] = [:]
     var trips: [String: Trip] = [:]
@@ -347,7 +382,6 @@ final class ShellWidgetHost {
     var observation: ShellDirectoryObservation?
     var systemColorsObserver: NSObjectProtocol?
     var powerStateObserver: NSObjectProtocol?
-    var displaySleepObservers: [NSObjectProtocol] = []
     var watchedPaths: [URL] = []
     var failedConfigHelpers: Set<URL> = []
     var barColors: (accent: SettingsColor?, foreground: SettingsColor?) = (nil, nil)
@@ -358,6 +392,7 @@ final class ShellWidgetHost {
     var barShaderViews: [ShellBarKey: ShellBarShaderView] = [:]
     var desiredIslands: [DesiredIslandSurface] = []
     var islandData: [ShellBarKey: ShellBarData] = [:]
+    var hiddenBars: Set<Monitor.ID> = []
     var pickerFocus: ShellPickerFocus?
     weak var focusedSurface: ShellWidgetSurface?
     weak var focusedWindow: NSWindow?
@@ -372,7 +407,9 @@ final class ShellWidgetHost {
     var placedSlots: [Monitor.ID: [WorkspaceBarShellWidget]] = [:]
     var popout: ShellPopout?
     var hiddenBarMenu: ShellHiddenBarMenu?
+    var hiddenBarMenuProgramKeys: Set<ShellProviderApproval.Key> = []
     var hiddenBarMenuHosts: Set<String> = []
+    var hiddenBarMenuNetworkSubject: ShellNetworkSubject?
     var onHiddenBarMenuClose: (@MainActor () -> Void)?
     var closingPopout: ShellPopout?
     var drawer: ShellEdgeDrawer?
@@ -382,6 +419,8 @@ final class ShellWidgetHost {
     var onBadgesDemandChange: (@MainActor (Bool) -> Void)?
     var onBarWindowLayoutDemandChange: (@MainActor (Bool) -> Void)?
     var onVisibleContainersDemandChange: (@MainActor (Bool) -> Void)?
+    var onSourceFilesChanged: (@MainActor () -> Void)?
+    var onStatusItemsDemandChange: (@MainActor (Set<String>) -> Void)?
     var onConfigChange: (@MainActor (ShellConfig) -> Void)?
     var onPaletteChange: (@MainActor (ShellTheme) -> Void)?
     var onWidgetMenu: (@MainActor (ShellWidgetMenuRequest) -> Void)?
@@ -400,6 +439,7 @@ final class ShellWidgetHost {
         configurationCoordinator: ShellConfigurationCoordinator? = nil,
         resources: ShellResources,
         resourceStore: ShellResourceStore? = nil,
+        desktopPresentations: ShellDesktopPresentations? = nil,
         focusPolicyEngine: FocusPolicyEngine? = nil,
         sessionToken: String = "",
         permissions: ShellNetworkPermissions = ShellNetworkPermissions(),
@@ -421,6 +461,7 @@ final class ShellWidgetHost {
         )
         widgetsDirectory = shellDirectory.appendingPathComponent("widgets", isDirectory: true)
         self.resources = resources
+        self.desktopPresentations = desktopPresentations
         self
             .resourceStore = resourceStore ??
             ShellResourceStore(directory: OmniWMStoragePaths.live.stateDirectory.appendingPathComponent(
@@ -446,7 +487,7 @@ final class ShellWidgetHost {
         Bundle.module.url(forResource: "omniwm.d", withExtension: "luau")
     }
 
-    static func shellDirectory(in configDirectory: URL) -> URL {
+    nonisolated static func shellDirectory(in configDirectory: URL) -> URL {
         configDirectory.appendingPathComponent("shell", isDirectory: true)
     }
 }

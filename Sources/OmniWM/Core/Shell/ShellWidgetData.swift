@@ -60,6 +60,11 @@ enum ShellDataKey: String, CaseIterable, Sendable {
     case wifiNetworks
     case barWindowLayout
     case visibleContainers
+    case cpuDetail
+    case memoryDetail
+    case diskActivity
+    case sensors
+    case statusItems
 
     private static let order = allCases
     static let table = order.map(\.rawValue).joined(separator: "\n")
@@ -70,14 +75,9 @@ enum ShellDataKey: String, CaseIterable, Sendable {
 }
 
 enum ShellVM {
-    static func make(
-        memoryLimit: Int, fonts: ShellFontSet = .init(), strings: ShellStrings = .empty
-    ) -> OpaquePointer? {
+    static func make(memoryLimit: Int, fonts: ShellFontSet = .init()) -> OpaquePointer? {
         let keys = ShellDataKey.table
         guard let vm = keys.withCString({ omni_vm_create(memoryLimit, $0, keys.utf8.count) }) else { return nil }
-        omni_vm_set_localizer(
-            vm, ShellLocalizer.callback, Unmanaged.passRetained(strings).toOpaque(), ShellLocalizer.release
-        )
         omni_vm_set_formatter(vm, ShellFormatter.callback, nil)
         omni_vm_set_measurer(vm, ShellTextMeasurer.callback, nil)
         guard setFonts(fonts, in: vm) == OMNI_OK else {
@@ -170,12 +170,17 @@ struct ShellWidgetData: Equatable, Sendable {
     var user: ShellUser?
     var thermal: ShellThermal?
     var networkHistory: ShellNetworkHistory?
+    var cpuDetail: ShellCPUDetail?
+    var memoryDetail: ShellMemoryDetail?
+    var diskActivity: ShellDiskActivity?
+    var sensors: ShellSensors?
     var appearance: ShellAppearance?
     var lyrics: ShellLyrics?
     var spectrum: ShellSpectrum?
     var vars: [String: String] = [:]
     var weather: ShellWeather?
     var hiddenBar = ShellHiddenBarData()
+    var statusItemsRevision: UInt64 = 0
     var commandPalette: ShellCommandPaletteData?
     var system: ShellSystemData?
     var world = ShellWorldData()
@@ -216,12 +221,14 @@ extension ShellWidgetData {
             | Self.changed(.user, when: user != previous.user)
             | Self.changed(.thermal, when: thermal != previous.thermal)
             | Self.changed(.networkHistory, when: networkHistory != previous.networkHistory)
+            | changedStatsKeys(from: previous)
             | Self.changed(.appearance, when: appearance != previous.appearance)
             | Self.changed(.lyrics, when: lyrics != previous.lyrics)
             | Self.changed(.spectrum, when: spectrum != previous.spectrum)
             | Self.changed(.vars, when: vars != previous.vars)
             | Self.changed(.weather, when: weather != previous.weather)
             | Self.changed(.hiddenBar, when: hiddenBar != previous.hiddenBar)
+            | Self.changed(.statusItems, when: statusItemsRevision != previous.statusItemsRevision)
             | Self.changed(.commandPalette, when: commandPalette != previous.commandPalette)
             | Self.changed(.system, when: system != previous.system)
             | Self.changed(.tempo, when: spectrum?.bpm != previous.spectrum?.bpm)
@@ -231,6 +238,13 @@ extension ShellWidgetData {
             | Self.changed(.title, when: world.title != previous.world.title)
             | Self.changed(.workspaces, when: world.workspaces != previous.world.workspaces)
             | Self.changed(.menuApp, when: world.menuApp != previous.world.menuApp)
+    }
+
+    private func changedStatsKeys(from previous: borrowing Self) -> UInt64 {
+        Self.changed(.cpuDetail, when: cpuDetail != previous.cpuDetail)
+            | Self.changed(.memoryDetail, when: memoryDetail != previous.memoryDetail)
+            | Self.changed(.diskActivity, when: diskActivity != previous.diskActivity)
+            | Self.changed(.sensors, when: sensors != previous.sensors)
     }
 
     private static func changed(_ key: ShellDataKey, when differs: Bool) -> UInt64 {
