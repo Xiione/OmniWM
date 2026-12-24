@@ -8,7 +8,6 @@ import OmniWMIPC
 @MainActor @Observable
 final class WMController {
     var isEnabled: Bool = true
-
     var hotkeysEnabled: Bool = true
     private(set) var desiredEnabled: Bool = true
     private(set) var desiredHotkeysEnabled: Bool = true
@@ -19,6 +18,8 @@ final class WMController {
     private var displaySpacesAlertShown = false
     var pendingCrashReport: FatalCapture.PendingCrashReport?
     var diagnosticsIssues: [DiagnosticsIssue] = []
+    var inputTapIssue: DiagnosticsIssue?
+    @ObservationIgnored lazy var inputTapNotice = InputTapNotice(ownedWindowRegistry: ownedWindowRegistry)
 
     let settings: SettingsStore
     @ObservationIgnored
@@ -260,10 +261,9 @@ final class WMController {
     @ObservationIgnored
     let columnModeToast: ColumnModeToastController
     let keyboardModeIndicator: KeyboardModeIndicatorController
-    @ObservationIgnored
-    var warpMouseCursorPosition: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
-    @ObservationIgnored
-    var currentMouseLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    @ObservationIgnored var warpMouseCursorPosition: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
+    @ObservationIgnored var currentMouseLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    @ObservationIgnored var deferredNiriFocusWarp: (token: WindowToken, workspaceId: WorkspaceDescriptor.ID)?
     @ObservationIgnored
     var windowDispositionEvaluationForTests: ((WindowToken) -> WindowDecisionEvaluation?)?
     @ObservationIgnored
@@ -428,6 +428,7 @@ extension WMController {
 
     func setMoveMouseToFocusedWindow(_ enabled: Bool) {
         moveMouseToFocusedWindowEnabled = enabled
+        if !enabled { deferredNiriFocusWarp = nil }
     }
 
     func refreshHotkeyFailureSnapshots() {

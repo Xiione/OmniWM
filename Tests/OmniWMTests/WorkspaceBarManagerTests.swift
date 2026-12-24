@@ -13,8 +13,7 @@ final class WorkspaceBarManagerTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = TestTemporaryDirectory.make()
         let settings = SettingsStore(
             persistence: SettingsFilePersistence(
                 directory: root.appendingPathComponent("config", isDirectory: true),
@@ -1165,7 +1164,7 @@ final class WorkspaceBarManagerTests: XCTestCase {
         let manager = try autoHidingManager { Self.retentionPoint }
         defer { manager.cleanup() }
         controller.settings.workspaceBar.autoHideRevealDelayMilliseconds = 300
-        manager.autoHideTargets[0].isVisible = true
+        manager.autoHideState.setPresentation(at: 0, isVisible: true, isPinned: false)
 
         manager.handleAutoHideMouseMoved(at: Self.retentionPoint)
 

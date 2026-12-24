@@ -21,7 +21,7 @@ extension ShellWidgetHost {
         let next = islandPlacements(desiredIslands)
         guard next != islandData else { return false }
         islandData = next
-        if let popout, popout.key.placement == .island, next[popout.key]?.surface?.visible != true {
+        if let opener = popout?.openingKey, opener.placement == .island, next[opener]?.surface?.visible != true {
             closePopout()
         }
         return true
@@ -72,6 +72,7 @@ extension ShellWidgetHost {
         for (monitor, island) in islandWindows {
             let key = ShellBarKey(monitor: monitor, placement: .island)
             if islandData[key] == nil || state.instances[key]?.surface !== island.surface {
+                closePopout(openedFrom: key)
                 releaseIslandFocus(on: monitor, restore: true)
                 island.close()
                 islandWindows.removeValue(forKey: monitor)
@@ -82,6 +83,7 @@ extension ShellWidgetHost {
             let key = ShellBarKey(monitor: monitor.id, placement: .island)
             guard let data = islandData[key]?.surface, let instance = state.instances[key] else { continue }
             if let existing = islandWindows[monitor.id], existing.surface.scale != monitor.backingScale {
+                closePopout(openedFrom: key)
                 releaseIslandFocus(on: monitor.id, restore: true)
                 existing.close()
                 islandWindows[monitor.id] = nil
@@ -112,8 +114,13 @@ extension ShellWidgetHost {
         return trigger(root, name: "toggle", value: monitor.displayIdentifier)
     }
 
+    private func closePopout(openedFrom key: ShellBarKey) {
+        if popout?.openingKey == key { closePopout() }
+    }
+
     func closeIslands() {
         if let monitor = focusedIsland { releaseIslandFocus(on: monitor, restore: true) }
+        if popout?.openingKey.placement == .island { closePopout() }
         for island in islandWindows.values { island.close() }
         islandWindows.removeAll()
         updateIslandInputMonitoring()

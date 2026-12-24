@@ -41,10 +41,10 @@ extension ShellWidgetHost {
         return ShellEdgeHover.Open(drawer: spec, region: drawer.holdRegion)
     }
 
-    func toggle(_ name: String, on monitor: Monitor.ID) -> Bool {
+    func toggle(_ name: String, on monitor: Monitor.ID, from click: () -> ShellPopoutOrigin? = { nil }) -> Bool {
         if toggleDrawer(name, on: monitor) { return true }
         guard config.island?.root == name, widgets[name]?.declaration.hasPopout == false else {
-            return togglePopout(of: name, on: monitor)
+            return togglePopout(of: name, on: monitor, from: click)
         }
         return toggleIsland(on: monitor)
     }

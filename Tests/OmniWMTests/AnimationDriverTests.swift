@@ -269,6 +269,59 @@ final class AnimationDriverTests: XCTestCase {
         XCTAssertNil(driver.liveViewOffset(in: workspaceId, semanticOffset: 25))
     }
 
+    func testOlderDisplayTargetChecksActualGestureAgeWithoutRefreshingIt() throws {
+        let driver = AnimationDriver()
+        let updatedAt: TimeInterval = 1
+        let target = updatedAt.nextDown
+        let clock = GestureLivenessTestClock(time: target)
+        var reads = 0
+        driver.gestureLivenessNow = {
+            reads += 1
+            return clock.time
+        }
+        let session = try XCTUnwrap(driver.beginGesture(in: workspaceId, isTrackpad: true, timestamp: target))
+        let delta = AnimationDriver.gestureWorkingAreaMovement
+        clock.time = updatedAt
+        driver.updateGesture(
+            in: workspaceId,
+            delta: delta,
+            timestamp: clock.time,
+            isTrackpad: true,
+            viewportWidth: delta
+        )
+
+        let expiresAt = updatedAt + AnimationDriver.gestureLivenessInterval
+        let inputReads = reads
+        XCTAssertEqual(driver.tickResult(in: workspaceId, at: updatedAt), .running)
+        XCTAssertEqual(reads, inputReads)
+        clock.time = expiresAt.nextDown
+        XCTAssertEqual(driver.tickResult(in: workspaceId, at: target), .running)
+        XCTAssertEqual(reads, inputReads + 1)
+        XCTAssertEqual(driver.gestureSessionID(in: workspaceId), session)
+        clock.time = expiresAt
+        XCTAssertEqual(
+            driver.tickResult(in: workspaceId, at: target),
+            .expiredGesture(relativeOffset: delta, sessionID: session)
+        )
+    }
+
+    func testOlderDisplayTargetCannotRescueAnInvalidGestureClock() {
+        let driver = AnimationDriver()
+        let clock = GestureLivenessTestClock(time: 1)
+        driver.gestureLivenessNow = { clock.time }
+        let target = clock.time.nextDown
+        for invalidTime in [target, .nan, .infinity] {
+            clock.time = target.nextUp
+            driver.beginGesture(in: workspaceId, isTrackpad: true, timestamp: clock.time)
+            clock.time = invalidTime
+            XCTAssertFalse(driver.tick(in: workspaceId, at: target))
+            XCTAssertFalse(driver.hasGesture(in: workspaceId))
+        }
+        clock.time = target.nextUp
+        driver.beginGesture(in: workspaceId, isTrackpad: true, timestamp: clock.time)
+        XCTAssertFalse(driver.tick(in: workspaceId, at: -.infinity))
+    }
+
     func testTickExpiresGestureOneSecondAfterLastUpdateAndCompletesSpring() throws {
         let driver = AnimationDriver()
         let livenessClock = GestureLivenessTestClock(time: 10)
@@ -284,9 +337,10 @@ final class AnimationDriverTests: XCTestCase {
             isTrackpad: true,
             viewportWidth: AnimationDriver.gestureWorkingAreaMovement
         )
-        XCTAssertTrue(driver.tick(in: workspaceId, at: 11.249))
+        let expiresAt = livenessClock.time + AnimationDriver.gestureLivenessInterval
+        XCTAssertTrue(driver.tick(in: workspaceId, at: expiresAt.nextDown))
         XCTAssertEqual(
-            driver.tickResult(in: workspaceId, at: 11.25),
+            driver.tickResult(in: workspaceId, at: expiresAt),
             .expiredGesture(relativeOffset: 10, sessionID: sessionID)
         )
         XCTAssertFalse(driver.hasGesture(in: workspaceId))
@@ -331,5 +385,121 @@ private final class GestureLivenessTestClock {
 
     init(time: TimeInterval) {
         self.time = time
+    }
+}
+
+extension AnimationDriverTests {
+    func testRelayoutCannotRewindAViewportSpringBetweenDisplayTicks() throws {
+        let driver = AnimationDriver()
+        let travel: CGFloat = 1000
+        var local = commit(driver, previous: 0, at: 0) { $0.springOffset(to: travel) }
+        local.clearOffsetTransition()
+        let target = 1 / local.displayRefreshRate
+        let between = target / 2
+        let before = try XCTUnwrap(driver.liveViewOffset(in: workspaceId, semanticOffset: travel, at: between))
+        XCTAssertTrue(driver.tick(in: workspaceId, at: target))
+        let displayed = try XCTUnwrap(driver.liveViewOffset(in: workspaceId, semanticOffset: travel, at: target))
+        XCTAssertGreaterThan(displayed, before)
+
+        func planned(at time: TimeInterval) -> CGFloat {
+            driver.plannedRenderOffset(in: workspaceId, localState: local, storeOffset: travel, at: time)
+        }
+
+        XCTAssertEqual(planned(at: between), displayed)
+        let later = target + between
+        XCTAssertEqual(planned(at: later), driver.liveViewOffset(in: workspaceId, semanticOffset: travel, at: later))
+        XCTAssertGreaterThan(planned(at: later), displayed)
+        let rebase = -travel
+        local.rebaseOffset(by: rebase)
+        XCTAssertEqual(planned(at: between), displayed + rebase)
+
+        local = state(viewOffset: travel)
+        local.springOffset(to: 0)
+        XCTAssertEqual(planned(at: between), before)
+        driver.reconcileViewportCommit(
+            workspaceId: workspaceId, previous: state(viewOffset: travel), next: local,
+            transition: local.offsetTransition, at: between
+        )
+        local.clearOffsetTransition()
+        XCTAssertEqual(planned(at: between), before)
+    }
+
+    func testRelayoutKeepsTheLatestGlideSampleUntilTheNextTouch() throws {
+        let span = AnimationDriver.gestureWorkingAreaMovement
+        let interval = 1 / ViewportState().displayRefreshRate
+        let release = interval
+        let target = release + interval
+        let earlier = release + interval / 2
+
+        for movement in [span, -span] {
+            let driver = AnimationDriver()
+            driver.beginGesture(in: workspaceId, isTrackpad: true, timestamp: 0)
+            driver.updateGesture(
+                in: workspaceId, delta: movement * interval, timestamp: 0, isTrackpad: true, viewportWidth: span
+            )
+            let end = try XCTUnwrap(driver.sampleGestureEnd(
+                in: workspaceId, isTrackpad: true, viewportWidth: span, timestamp: release
+            ))
+            let destination = CGFloat(end.relativeProjectedOffset)
+            var local = commit(driver, previous: 0, at: release) { $0.decelerateOffset(to: destination) }
+            local.clearOffsetTransition()
+            XCTAssertTrue(driver.tick(in: workspaceId, at: target))
+            let drawn = try XCTUnwrap(driver.liveViewOffset(in: workspaceId, semanticOffset: destination, at: target))
+            let prior = try XCTUnwrap(driver.liveViewOffset(in: workspaceId, semanticOffset: destination, at: earlier))
+            XCTAssertGreaterThan((drawn - prior) * movement, 0)
+
+            let held = driver.plannedRenderSample(
+                in: workspaceId, localState: local, storeOffset: destination, at: earlier
+            )
+            XCTAssertEqual(held.time, target)
+            XCTAssertEqual(held.offset, drawn)
+            let later = target + interval
+            let advancing = driver.plannedRenderSample(
+                in: workspaceId, localState: local, storeOffset: destination, at: later
+            )
+            XCTAssertEqual(advancing.time, later)
+            XCTAssertGreaterThan((advancing.offset - drawn) * movement, 0)
+
+            local.rebaseOffset(by: -destination)
+            XCTAssertEqual(driver.plannedRenderOffset(
+                in: workspaceId, localState: local, storeOffset: destination, at: earlier
+            ), drawn - destination)
+            XCTAssertNotNil(driver.beginGesture(in: workspaceId, isTrackpad: true, timestamp: earlier))
+            let touch = driver.plannedRenderSample(
+                in: workspaceId, localState: local, storeOffset: destination, at: earlier
+            )
+            XCTAssertEqual(touch.time, earlier)
+            XCTAssertEqual(touch.offset, local.viewOffset)
+        }
+    }
+
+    func testTickTimeStaysWithItsSpringWhenWorkspacesOrGesturesChange() throws {
+        let driver = AnimationDriver()
+        let other = WorkspaceDescriptor.ID()
+        let travel: CGFloat = 1000
+        var local = commit(driver, previous: 0, at: 0) { $0.springOffset(to: travel) }
+        driver.reconcileViewportCommit(
+            workspaceId: other, previous: state(viewOffset: 0), next: local,
+            transition: local.offsetTransition, at: 0
+        )
+        local.clearOffsetTransition()
+        let target = 1 / local.displayRefreshRate
+        let earlier = target / 2
+        XCTAssertTrue(driver.tick(in: workspaceId, at: target))
+        let advancing = try XCTUnwrap(driver.liveViewOffset(in: workspaceId, semanticOffset: travel, at: target))
+        let unchanged = try XCTUnwrap(driver.liveViewOffset(in: other, semanticOffset: travel, at: earlier))
+        XCTAssertGreaterThan(advancing, unchanged)
+        XCTAssertEqual(driver.plannedRenderOffset(
+            in: other, localState: local, storeOffset: travel, at: earlier
+        ), unchanged)
+
+        XCTAssertNotNil(driver.beginGesture(in: workspaceId, isTrackpad: true, timestamp: earlier))
+        let delta = AnimationDriver.gestureWorkingAreaMovement / 2
+        driver.updateGesture(
+            in: workspaceId, delta: delta, timestamp: target, isTrackpad: true, viewportWidth: Double(travel)
+        )
+        XCTAssertEqual(driver.plannedRenderOffset(
+            in: workspaceId, localState: local, storeOffset: travel, at: earlier
+        ), travel + travel / 2)
     }
 }

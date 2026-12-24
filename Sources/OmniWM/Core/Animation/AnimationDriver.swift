@@ -10,7 +10,7 @@ final class AnimationDriver {
 
     private var motions: [WorkspaceDescriptor.ID: ViewportMotion] = [:]
     private var nextGestureSessionID: UInt64 = 1
-    private static let gestureLivenessInterval: TimeInterval = 1
+    static let gestureLivenessInterval: TimeInterval = 1
     var gestureLivenessNow: @MainActor () -> TimeInterval = { CACurrentMediaTime() }
 
     func hasMotion(in workspaceId: WorkspaceDescriptor.ID) -> Bool {
@@ -93,28 +93,38 @@ final class AnimationDriver {
         storeOffset: CGFloat,
         at time: TimeInterval = CACurrentMediaTime()
     ) -> CGFloat {
+        plannedRenderSample(in: workspaceId, localState: localState, storeOffset: storeOffset, at: time).offset
+    }
+
+    func plannedRenderSample(
+        in workspaceId: WorkspaceDescriptor.ID,
+        localState: ViewportState,
+        storeOffset: CGFloat,
+        at time: TimeInterval
+    ) -> (offset: CGFloat, time: TimeInterval) {
         let transition = localState.offsetTransition
         switch transition.kind {
         case .spring,
              .deceleration,
              .edgeScroll:
             let base = liveViewOffset(in: workspaceId, semanticOffset: storeOffset, at: time) ?? storeOffset
-            return base + transition.rebaseDelta
+            return (base + transition.rebaseDelta, time)
         case .jump:
-            return localState.viewOffset
+            return (localState.viewOffset, time)
         case nil:
             switch motions[workspaceId] {
-            case .gesture:
-                return liveViewOffset(in: workspaceId, semanticOffset: localState.viewOffset, at: time)
-                    ?? localState.viewOffset
+            case let .gesture(gesture):
+                return (localState.viewOffset + CGFloat(gesture.relativeOffset), time)
             case let .spring(animation):
-                return CGFloat(animation.value(at: time)) + transition.rebaseDelta
+                let sampleTime = max(time, animation.latestTickTime)
+                return (CGFloat(animation.value(at: sampleTime)) + transition.rebaseDelta, sampleTime)
             case let .deceleration(animation):
-                return CGFloat(animation.value(at: time)) + transition.rebaseDelta
+                let sampleTime = max(time, animation.latestTickTime)
+                return (CGFloat(animation.value(at: sampleTime)) + transition.rebaseDelta, sampleTime)
             case let .edgeScroll(animation):
-                return CGFloat(animation.value(at: time)) + transition.rebaseDelta
+                return (CGFloat(animation.value(at: time)) + transition.rebaseDelta, time)
             case nil:
-                return localState.viewOffset
+                return (localState.viewOffset, time)
             }
         }
     }
@@ -185,29 +195,28 @@ final class AnimationDriver {
     func tickResult(in workspaceId: WorkspaceDescriptor.ID, at time: TimeInterval) -> TickResult {
         switch motions[workspaceId] {
         case let .gesture(gesture):
-            guard time.isFinite,
-                  time >= gesture.lastUpdateTime,
-                  time - gesture.lastUpdateTime < Self.gestureLivenessInterval
-            else {
-                let relativeOffset = gesture.relativeOffset
-                motions.removeValue(forKey: workspaceId)
-                return .expiredGesture(
-                    relativeOffset: relativeOffset,
-                    sessionID: gesture.sessionID
-                )
+            let lastUpdate = gesture.lastUpdateTime
+            let liveAge = 0 ..< Self.gestureLivenessInterval
+            if liveAge.contains(time - lastUpdate) { return .running }
+            if time.isFinite, time < lastUpdate, liveAge.contains(gestureLivenessNow() - lastUpdate) {
+                return .running
             }
-            return .running
+            let relativeOffset = gesture.relativeOffset
+            motions.removeValue(forKey: workspaceId)
+            return .expiredGesture(relativeOffset: relativeOffset, sessionID: gesture.sessionID)
         case let .spring(animation):
             if animation.isComplete(at: time) {
                 motions.removeValue(forKey: workspaceId)
                 return .inactive
             }
+            animation.advanceTick(to: time)
             return .running
         case let .deceleration(animation):
             if animation.isComplete(at: time) {
                 motions.removeValue(forKey: workspaceId)
                 return .inactive
             }
+            animation.advanceTick(to: time)
             return .running
         case let .edgeScroll(animation):
             if animation.isComplete(at: time) {

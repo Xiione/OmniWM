@@ -47,6 +47,7 @@ struct SettingsExport: Equatable {
 
     var preventSleepEnabled: Bool
     var updateChecksEnabled: Bool
+    var tileSettingsWindow = false
     var ipcEnabled: Bool
     var gestures: Gestures
     var statusBar: StatusBar
@@ -55,6 +56,7 @@ struct SettingsExport: Equatable {
     var animationsEnabled: Bool
     var animationSpeed: Double
     var slideWorkspaceSwitches = false
+    var workspaceSlideDirection = WorkspaceSlideDirection.swipe
     var focusBorderFadeIn = false
     var focusBorderFadeInDuration = FocusBorderFadeDuration.defaultValue
     var pausePalettePasteDuringSecureInput = true
@@ -220,6 +222,7 @@ struct SettingsExport: Equatable {
         var windowMoveSensitivity: Double? = defaultMoveSensitivity
         var windowGestureSensitivity: Double? = defaultResizeSensitivity
         var dwindleGroupDragAcrossDisplays: DwindleGroupDrag? = .group
+        var mouseMoveModifier: ModifierChord? = .off
         var mouseResizeModifier: ModifierChord? = .off
         var mouseWheelSensitivity: Double? = 1.0
     }
@@ -231,6 +234,9 @@ struct SettingsExport: Equatable {
         var showIcon: Bool? = true
         var showLayout: Bool? = false
         var enabled: Bool? = true
+        var pillStyle: Bool? = false
+        var showAllMonitors: Bool? = false
+        var showStateBadges: Bool? = true
     }
 
     struct StatusMenu: Codable, Equatable {
@@ -260,6 +266,7 @@ struct SettingsExport: Equatable {
 
     struct Scratchpads: Codable, Equatable {
         var labels: [String: String]
+        var autoHide = false
     }
 
     struct Clipboard: Codable, Equatable {
@@ -310,6 +317,14 @@ extension SettingsExport.MouseWarp {
         constrainToArrangement = try container.decode(Bool.self, forKey: .constrainToArrangement)
         crossingAlignment = try container.decodeIfPresent(MouseWarpAlignment.self, forKey: .crossingAlignment)
             ?? Self.defaults().crossingAlignment
+    }
+}
+
+extension SettingsExport.Scratchpads {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        labels = try container.decode([String: String].self, forKey: .labels)
+        autoHide = try container.decodeIfPresent(Bool.self, forKey: .autoHide) ?? false
     }
 }
 

@@ -50,6 +50,14 @@ extension MouseEventHandler {
             return
         }
 
+        if !state.isResizing, let windowIdUnderPointer, windowIdUnderPointer > 0,
+           let focused = controller.workspaceManager.nativeManagedFocusToken,
+           focused.windowId == windowIdUnderPointer, controller.workspaceManager.workspace(for: focused) != nil
+        {
+            resetHoveredEdgesIfNeeded()
+            return
+        }
+
         if shouldBlockOwnWindowHover(at: location, windowIdUnderPointer: windowIdUnderPointer) {
             resetHoveredEdgesIfNeeded()
             return
@@ -134,19 +142,13 @@ extension MouseEventHandler {
         guard now.timeIntervalSince(state.lastFocusFollowsMouseTime) >= state.focusFollowsMouseDebounce else {
             return
         }
-        if controller.settings.focus.followsMouseOnlyFullyVisible, let windowIdUnderPointer, windowIdUnderPointer > 0,
-           controller.workspaceManager.nativeManagedFocusToken?.windowId == windowIdUnderPointer
-        {
-            return
-        }
-
         guard let target = resolveFocusFollowsMouseTarget(
             at: location,
             windowIdUnderPointer: windowIdUnderPointer
         ) else { return }
         let token = focusFollowsMouseToken(for: target)
-
-        guard token != controller.workspaceManager.nativeManagedFocusToken else { return }
+        let source = controller.workspaceManager.nativeManagedFocusToken
+        guard source != token, canLeaveFocusedWindow(source, for: token, controller: controller) else { return }
         controller.focusPolicyEngine.performIfFocusFollowsMouseAllowed {
             state.lastFocusFollowsMouseTime = now
             activateFocusFollowsMouseTarget(target)
@@ -217,15 +219,33 @@ extension MouseEventHandler {
         }
     }
 
+    private struct HoverCandidate {
+        let token: WindowToken
+        let workspaceId: WorkspaceDescriptor.ID
+        let mode: TrackedWindowMode
+    }
+
+    private func hoverCandidate(
+        forWindowId windowId: Int, controller: WMController
+    ) -> HoverCandidate? {
+        let manager = controller.workspaceManager
+        return manager.withEntry(forWindowId: windowId) { entry in
+            if entry.mode == .floating, entry.managedReplacementMetadata?.isModal == true,
+               !controller.settings.focus.raiseOnMouseFocusUntracked, manager.nativeManagedFocusToken?.pid == entry.pid
+            {
+                return nil
+            }
+            guard controller.isManagedWindowDisplayable(entry) else { return nil }
+            return HoverCandidate(token: entry.token, workspaceId: entry.workspaceId, mode: entry.mode)
+        } ?? nil
+    }
+
     private func routedFocusFollowsMouseTarget(
         _ windowIdUnderPointer: Int, at location: CGPoint, controller: WMController
     ) -> FocusFollowsMouseTarget? {
         guard windowIdUnderPointer > 0,
-              let entry = controller.workspaceManager.entry(
-                  forWindowId: windowIdUnderPointer,
-                  inVisibleWorkspaces: true
-              ),
-              controller.isManagedWindowDisplayable(entry.token),
+              let entry = hoverCandidate(forWindowId: windowIdUnderPointer, controller: controller),
+              controller.workspaceManager.monitorIdShowingWorkspace(entry.workspaceId) != nil,
               let workspace = controller.workspaceManager.descriptor(for: entry.workspaceId)
         else {
             return nil
@@ -288,12 +308,12 @@ extension MouseEventHandler {
     ) -> FocusFollowsMouseTarget? {
         var firstMatch: FocusFollowsMouseTarget?
         for column in engine.projectedColumns(in: workspaceId) {
-            for window in column.windows {
+            for window in column.windows where firstMatch == nil || window.isFullscreen {
                 guard engine.isProjectedFocusableWindow(window, in: workspaceId),
                       let target = niriFocusFollowsMouseTarget(window, in: workspaceId, at: location)
                 else { continue }
                 if window.isFullscreen { return target }
-                if firstMatch == nil { firstMatch = target }
+                firstMatch = target
             }
         }
         return firstMatch
@@ -308,6 +328,16 @@ extension MouseEventHandler {
         case let .floating(token):
             token
         }
+    }
+
+    private func canLeaveFocusedWindow(
+        _ source: WindowToken?, for token: WindowToken, controller: WMController
+    ) -> Bool {
+        guard let source, source.pid == token.pid, source != token,
+              controller.workspaceManager.withEntry(source, {
+                  $0.mode == .floating && $0.managedReplacementMetadata?.isModal == true
+              }) == true else { return true }
+        return controller.settings.focus.raiseOnMouseFocusUntracked
     }
 
     func latestFocusFollowsMouseToken() -> WindowToken? {
@@ -333,7 +363,9 @@ extension MouseEventHandler {
         else {
             return nil
         }
-        return focusFollowsMouseToken(for: target)
+        let token = focusFollowsMouseToken(for: target)
+        let source = controller.workspaceManager.nativeManagedFocusToken
+        return canLeaveFocusedWindow(source, for: token, controller: controller) ? token : nil
     }
 
     private func activateFocusFollowsMouseTarget(_ target: FocusFollowsMouseTarget) {

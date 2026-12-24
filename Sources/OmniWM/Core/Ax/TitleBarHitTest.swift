@@ -7,6 +7,7 @@ import QuartzCore
 
 struct TitleBarHit: Equatable {
     enum BarPlacement: Equatable {
+        case otherWindow
         case windowHasNoBar
         case outsideBar
         case insideBar(elementWithinBar: Bool)
@@ -60,7 +61,8 @@ enum TitleBarHitTest {
         switch hit.placement {
         case .windowHasNoBar:
             return isWindowBackground(role: hit.role)
-        case .outsideBar:
+        case .otherWindow,
+             .outsideBar:
             return false
         case let .insideBar(elementWithinBar):
             return isWindowBackground(role: hit.role)
@@ -68,9 +70,28 @@ enum TitleBarHitTest {
         }
     }
 
-    static func hit(pid: pid_t, at point: CGPoint) -> TitleBarHit? {
+    static func hitsTabControl<Element>(
+        at point: CGPoint,
+        among siblings: [Element],
+        role: (Element) -> String?,
+        frame: (Element) -> CGRect?,
+        children: (Element) -> [Element]
+    ) -> Bool {
+        for strip in siblings where role(strip) == kAXTabGroupRole && frame(strip)?.contains(point) == true {
+            for tab in children(strip) where frame(tab)?.contains(point) == true {
+                if children(tab).contains(where: { role($0) == kAXButtonRole && frame($0)?.contains(point) == true }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func hit(pid: pid_t, at point: CGPoint, expectedWindow: AXUIElement?) -> TitleBarHit? {
         let probe = AccessibilityProbe(deadline: CACurrentMediaTime() + budget)
-        let hit = probe.hit(pid: pid, at: ScreenCoordinateSpace.toWindowServer(point: point))
+        let hit = probe.hit(
+            pid: pid, at: ScreenCoordinateSpace.toWindowServer(point: point), expectedWindow: expectedWindow
+        )
         return probe.ranOutOfTime || probe.readFailed ? nil : hit
     }
 
@@ -95,21 +116,33 @@ private final class AccessibilityProbe {
         self.deadline = deadline
     }
 
-    func hit(pid: pid_t, at location: CGPoint) -> TitleBarHit? {
+    func hit(pid: pid_t, at location: CGPoint, expectedWindow: AXUIElement?) -> TitleBarHit? {
         let app = AXUIElementCreateApplication(pid)
         guard limit(app) else { return nil }
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(app, Float(location.x), Float(location.y), &found) == .success,
               let element = found
         else { return nil }
+        let owner = window(of: element)
+        if let expectedWindow, let owner, !CFEqual(owner, expectedWindow) {
+            return TitleBarHit(role: nil, placement: .otherWindow)
+        }
         let role = string(element, kAXRoleAttribute)
-        guard let bar = window(of: element).flatMap(barFrame(of:)) else {
+        guard let bar = owner.flatMap(barFrame(of:)) else {
             return TitleBarHit(role: role)
         }
         guard bar.contains(location) else {
             return TitleBarHit(role: role, placement: .outsideBar)
         }
         let withinBar = frame(of: element).map { $0.maxY <= bar.maxY + 1 } ?? true
+        if withinBar, role == kAXGroupRole, let parent = elementAttribute(element, kAXParentAttribute),
+           TitleBarHitTest.hitsTabControl(
+               at: location, among: children(of: parent),
+               role: { self.string($0, kAXRoleAttribute) }, frame: frame(of:), children: children(of:)
+           )
+        {
+            return nil
+        }
         return TitleBarHit(
             role: role,
             subrole: string(element, kAXSubroleAttribute),
@@ -152,11 +185,13 @@ private final class AccessibilityProbe {
     }
 
     private func toolbarFrame(of window: AXUIElement) -> CGRect? {
-        guard let value = attribute(window, kAXChildrenAttribute),
-              let children = value as? [AXUIElement],
-              let toolbar = children.first(where: { string($0, kAXRoleAttribute) == kAXToolbarRole })
+        guard let toolbar = children(of: window).first(where: { string($0, kAXRoleAttribute) == kAXToolbarRole })
         else { return nil }
         return frame(of: toolbar)
+    }
+
+    private func children(of element: AXUIElement) -> [AXUIElement] {
+        attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
     }
 
     private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {

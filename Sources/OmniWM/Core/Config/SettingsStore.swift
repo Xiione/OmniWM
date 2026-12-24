@@ -90,6 +90,14 @@ final class SettingsStore {
         didSet { scheduleSave() }
     }
 
+    var scratchpadAutoHide = SettingsStore.defaultExport.scratchpads.autoHide {
+        didSet { scheduleSave() }
+    }
+
+    var scratchpadAutoHideUntracked: Bool {
+        _scratchpadAutoHide
+    }
+
     private static let defaultRuleSet = EffectiveAppRules(configured: SettingsStore.defaultExport.appRules)
     @ObservationIgnored private(set) var ruleSet = SettingsStore.defaultRuleSet
 
@@ -110,6 +118,10 @@ final class SettingsStore {
     }
 
     var updateChecksEnabled = SettingsStore.defaultExport.updateChecksEnabled {
+        didSet { scheduleSave() }
+    }
+
+    var tileSettingsWindow = SettingsStore.defaultExport.tileSettingsWindow {
         didSet { scheduleSave() }
     }
 
@@ -147,6 +159,10 @@ final class SettingsStore {
 
     var slideWorkspaceSwitchesUntracked: Bool {
         _slideWorkspaceSwitches
+    }
+
+    var workspaceSlideDirection = SettingsStore.defaultExport.workspaceSlideDirection {
+        didSet { scheduleSave() }
     }
 
     var pausePalettePasteDuringSecureInput = SettingsStore.defaultExport.pausePalettePasteDuringSecureInput {
@@ -283,9 +299,15 @@ final class SettingsStore {
     var settingsWritesBlocked: Bool {
         persistence.settingsWritesBlocked
     }
+}
 
+extension SettingsStore {
     func permitsWorkspaceLayoutEdit(for id: UUID) -> Bool {
-        persistence.permitsWorkspaceLayoutEdit(for: id)
+        persistence.permitsEdit(of: .workspaces, inRow: id, leaves: ["layoutType"])
+    }
+
+    func permitsCenterFocusedColumnEdit() -> Bool {
+        !settingsWritesBlocked && persistence.permitsEdit(of: .niriCenterFocusedColumn)
     }
 
     func recordFailedIPCStart() {
@@ -362,72 +384,6 @@ final class SettingsStore {
 }
 
 extension SettingsStore {
-    var runtimeStateDirectory: URL {
-        runtimeState.directoryURL
-    }
-
-    var commandPaletteApplicationsViewStyle: LauncherViewStyle {
-        get { runtimeState.commandPaletteViewStyle(for: .applications) }
-        set { runtimeState.setCommandPaletteViewStyle(newValue, for: .applications) }
-    }
-
-    var commandPaletteFilesViewStyle: LauncherViewStyle {
-        get { runtimeState.commandPaletteViewStyle(for: .files) }
-        set { runtimeState.setCommandPaletteViewStyle(newValue, for: .files) }
-    }
-
-    func recordLauncherLaunch(targetID: String, query: String, displayName: String? = nil) {
-        runtimeState.recordLauncherLaunch(
-            targetID: targetID,
-            displayName: displayName ?? URL(fileURLWithPath: targetID).lastPathComponent,
-            query: query
-        )
-    }
-
-    func launcherShortcutTarget(for query: String) -> String? {
-        runtimeState.launcherShortcutTarget(for: query)
-    }
-
-    func launcherLaunches(for targetID: String) -> [LauncherLaunch] {
-        runtimeState.launcherLaunches(for: targetID)
-    }
-
-    var launcherLaunchesSnapshot: [String: [LauncherLaunch]] {
-        runtimeState.launcherLaunchesSnapshot
-    }
-
-    func recordUnifiedSearchPick(query: String, key: UnifiedSearchPickKey) {
-        runtimeState.recordUnifiedSearchPick(query: query, key: key)
-    }
-
-    func unifiedSearchLearnedPicks(for query: String) -> [UnifiedSearchPickKey] {
-        runtimeState.unifiedSearchLearnedPicks(for: query)
-    }
-
-    func clearUnifiedSearchPickHistory() {
-        runtimeState.clearUnifiedSearchPickHistory()
-    }
-
-    var launcherHiddenSuggestions: Set<String> {
-        get { runtimeState.launcherHiddenSuggestions }
-        set { runtimeState.launcherHiddenSuggestions = newValue }
-    }
-
-    func loadPersistedWindowRestoreCatalog() -> PersistedWindowRestoreCatalog {
-        runtimeState.windowRestoreCatalog ?? .empty
-    }
-
-    func savePersistedWindowRestoreCatalog(_ catalog: PersistedWindowRestoreCatalog) {
-        runtimeState.windowRestoreCatalog = catalog.entries.isEmpty ? nil : catalog
-    }
-
-    var appVolumes: [String: AppVolumeSetting] {
-        get { runtimeState.appVolumes }
-        set { runtimeState.appVolumes = newValue }
-    }
-}
-
-extension SettingsStore {
     private func layoutConfigurationDidChange() {
         layoutConfigurationRevision &+= 1
         scheduleSave()
@@ -475,6 +431,7 @@ extension SettingsStore {
         workspaceBar.applyIdentity(export.workspaceBar)
         island.apply(export.island)
         scratchpadLabels = SettingsStore.normalizedScratchpadLabels(export.scratchpads.labels)
+        scratchpadAutoHide = export.scratchpads.autoHide
         workspaceBar.applyAppearance(export.workspaceBar, monitorOverrides: export.monitorBarSettings)
 
         appRules = export.appRules

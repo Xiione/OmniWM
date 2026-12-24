@@ -149,6 +149,10 @@ enum ShellAction: Equatable, Sendable {
     ]
 
     init?(_ text: String) {
+        if text == ShellRequest.statusMenuCommand {
+            self = .wm(.statusMenu)
+            return
+        }
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         if words.count == 3, words[0] == "shell", words[1] == "toggle" {
             self = .toggle(widget: words[2])

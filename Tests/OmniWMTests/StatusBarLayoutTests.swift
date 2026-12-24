@@ -3,6 +3,7 @@
 
 import AppKit
 @testable import OmniWM
+import OmniWMIPC
 import Synchronization
 import XCTest
 
@@ -38,6 +39,102 @@ final class StatusBarLayoutTests: XCTestCase {
             glyphSamples.append(imageSamples)
         }
         XCTAssertNotEqual(glyphSamples[0], glyphSamples[1])
+    }
+
+    func testWorkspacePillImageAdaptsToMenuBarAppearance() throws {
+        let pills = [
+            StatusBarWorkspacePill(label: "Code", isFocused: true, badges: [.after(2, vertical: false), .tabbed]),
+            StatusBarWorkspacePill(label: "Chat", isFocused: false, badges: [.floating])
+        ]
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let first = StatusBarWorkspacePill.image(pills: pills, leadingImage: nil)
+        let second = StatusBarWorkspacePill.image(pills: pills, leadingImage: nil)
+        XCTAssertFalse(first.isTemplate)
+        XCTAssertEqual(first.size, second.size)
+
+        func draw(_ image: NSImage, in appearance: NSAppearance) throws -> [UInt8] {
+            var result: Result<[UInt8], Error>?
+            appearance.performAsCurrentDrawingAppearance {
+                result = Result { try self.samples(image, scale: 2) }
+            }
+            return try XCTUnwrap(result).get()
+        }
+
+        let firstLight = try draw(first, in: light)
+        let firstDark = try draw(first, in: dark)
+        let secondDark = try draw(second, in: dark)
+        let secondLight = try draw(second, in: light)
+        XCTAssertTrue(firstLight.contains { $0 != 0 })
+        XCTAssertTrue(secondDark.contains { $0 != 0 })
+        XCTAssertNotEqual(firstLight, secondDark)
+        XCTAssertTrue(firstLight.elementsEqual(secondLight))
+        XCTAssertTrue(firstDark.elementsEqual(secondDark))
+    }
+
+    func testWorkspacePillRendersOutwardFullscreenAndFlankingWings() throws {
+        XCTAssertEqual(StatusBarWorkspacePill.Badge.fullscreen.symbol, "arrow.down.left.and.arrow.up.right")
+        let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let plain = StatusBarWorkspacePill(label: "Code", isFocused: true, badges: [])
+        let fullscreen = StatusBarWorkspacePill(label: "Code", isFocused: true, badges: [.fullscreen])
+        let horizontalWings = StatusBarWorkspacePill(
+            label: "Code",
+            isFocused: true,
+            badges: [.before(2, vertical: false), .fullscreen, .after(1, vertical: false)]
+        )
+        let verticalWings = StatusBarWorkspacePill(
+            label: "Code",
+            isFocused: false,
+            badges: [.before(1, vertical: true), .after(2, vertical: true)]
+        )
+
+        func image(_ pill: StatusBarWorkspacePill) -> NSImage {
+            StatusBarWorkspacePill.image(pills: [pill], leadingImage: nil)
+        }
+        let plainImage = image(plain)
+        let fullscreenImage = image(fullscreen)
+        let horizontal = image(horizontalWings)
+        let vertical = image(verticalWings)
+        XCTAssertGreaterThan(fullscreenImage.size.width, plainImage.size.width)
+        XCTAssertGreaterThan(horizontal.size.width, fullscreenImage.size.width)
+        XCTAssertGreaterThan(vertical.size.width, plainImage.size.width)
+
+        let scale: CGFloat = 2
+        let halfTip = StatusBarWorkspacePill.tipDepth / 2
+        let outside = floor(halfTip * scale) / scale
+        let inside = ceil(halfTip * scale) / scale
+        var contours: Result<Void, Error>?
+        appearance.performAsCurrentDrawingAppearance {
+            contours = Result {
+                let pointed = try self.renderBitmap(horizontal, scale: scale)
+                let rounded = try self.renderBitmap(vertical, scale: scale)
+                func alpha(_ bitmap: NSBitmapImageRep, x: CGFloat, y: CGFloat) throws -> CGFloat {
+                    let column = Int(x * scale)
+                    let row = Int(CGFloat(bitmap.pixelsHigh) - y * scale)
+                    return try XCTUnwrap(bitmap.colorAt(x: column, y: row)).alphaComponent
+                }
+                for x in [outside, horizontal.size.width - outside] {
+                    XCTAssertEqual(try alpha(pointed, x: x, y: inside), 0)
+                    XCTAssertGreaterThan(try alpha(pointed, x: x, y: horizontal.size.height / 2), 0)
+                }
+                let pixel = 1 / scale
+                XCTAssertEqual(try alpha(rounded, x: pixel, y: pixel), 0)
+                for x in [inside, vertical.size.width - inside] {
+                    XCTAssertGreaterThan(try alpha(rounded, x: x, y: inside), 0)
+                }
+            }
+        }
+        try XCTUnwrap(contours).get()
+
+        let dynamicSamples = try [NSAppearance.Name.aqua, .darkAqua].map { name in
+            let currentAppearance = try XCTUnwrap(NSAppearance(named: name))
+            var rendered: Result<[UInt8], Error>?
+            currentAppearance.performAsCurrentDrawingAppearance {
+                rendered = Result { try self.samples(vertical, scale: scale) }
+            }
+            return try XCTUnwrap(rendered).get()
+        }
+        XCTAssertNotEqual(dynamicSamples[0], dynamicSamples[1])
     }
 
     func testCombinedImagesPreserveBothComponentsAndColors() throws {
@@ -126,7 +223,7 @@ final class StatusBarLayoutTests: XCTestCase {
         }
     }
 
-    func testLayoutOnlyKeepsTheStatusItemRefreshConsumerEnabled() {
+    func testLayoutOnlyRefreshesTheStatusItemWithoutProjectingWorkspaceBars() {
         let controller = WindowAdmissionTestSupport.controller(prefix: "StatusBarLayout")
         controller.settings.workspaceBar.enabled = false
         let statusBar = StatusBarController(
@@ -136,9 +233,59 @@ final class StatusBarLayoutTests: XCTestCase {
         XCTAssertFalse(controller.statusBarRefreshIsEnabled)
         controller.settings.statusBar.showLayout = true
         XCTAssertTrue(controller.statusBarRefreshIsEnabled)
-        XCTAssertTrue(controller.hasWorkspaceBarDataConsumers)
+        XCTAssertFalse(controller.hasWorkspaceBarDataConsumers)
+        XCTAssertTrue(WorldView(controller: controller).barSurfaces().isEmpty)
         controller.settings.statusBar.showLayout = false
         XCTAssertFalse(controller.statusBarRefreshIsEnabled)
+    }
+
+    func testNativeWorkspaceLabelReconcilesWithoutRewritingAnUnchangedButton() throws {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "StatusBarLabel")
+        let (statusBar, button) = try makeStatusBar(for: controller, showIcon: true)
+        let name = try XCTUnwrap(controller.activeStatusBarWorkspaceSummary()?.workspaceRawName)
+        controller.settings.statusBar.showLayout = false
+        controller.settings.statusBar.showWorkspaceName = true
+        statusBar.refreshWorkspaces()
+        controller.hasStartedServices = true
+        let reconciler = controller.surfaceReconciler
+        defer {
+            controller.hasStartedServices = false
+            reconciler.cleanup()
+        }
+
+        controller.settings.workspaces.configurations = [WorkspaceConfiguration(name: name, displayName: "Code")]
+        reconciler.noteWorldChanged()
+        reconciler.reconcileNow()
+        XCTAssertTrue(reconciler.appliedScene.bars.isEmpty)
+        XCTAssertEqual(button.title, " Code")
+        let image = try XCTUnwrap(button.image)
+        reconciler.noteInvalidation(.bars)
+        reconciler.reconcileNow()
+        XCTAssertTrue(button.image === image)
+
+        controller.settings.workspaces.configurations[0].displayName = "Review"
+        reconciler.noteInvalidation(.bars)
+        reconciler.reconcileNow()
+        XCTAssertTrue(reconciler.appliedScene.bars.isEmpty)
+        XCTAssertEqual(button.title, " Review")
+        XCTAssertEqual(button.accessibilityValue() as? String, "Workspace Review")
+    }
+
+    func testBarAndWindowSubscriptionsStillProjectBarsWithOnlyTheStatusItemVisible() async throws {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "StatusBarIPC")
+        _ = try makeStatusBar(for: controller, showIcon: true)
+        let bridge = IPCApplicationBridge(
+            controller: controller, appVersion: "0.0.0-test", sessionToken: "session", authorizationToken: "token"
+        )
+        controller.ipcApplicationBridge = bridge
+        let world = WorldView(controller: controller)
+        for channel in [IPCSubscriptionChannel.workspaceBar, .windowsChanged, .layoutChanged] {
+            let registration = await bridge.registerStream(for: channel)
+            XCTAssertFalse(world.barSurfaces().isEmpty, "\(channel)")
+            await bridge.unregisterStream(registration)
+            XCTAssertTrue(world.barSurfaces().isEmpty, "\(channel)")
+        }
+        await bridge.shutdown()
     }
 
     func testHidingTheMenuBarItemKeepsTheStatusMenu() throws {
@@ -199,6 +346,29 @@ final class StatusBarLayoutTests: XCTestCase {
         XCTAssertNotNil(button.image)
         XCTAssertEqual(button.title, "")
         XCTAssertEqual(button.imagePosition, .imageOnly)
+    }
+
+    func testWorkspacePillsIgnoreRepeatedAppearanceNotificationsButRedrawForANewAppearance() throws {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "StatusBarPillAppearance")
+        controller.settings.statusBar.pillStyle = true
+        let (statusBar, button) = try makeStatusBar(for: controller, showIcon: true)
+        let initial = try XCTUnwrap(button.image)
+        let writes = Mutex(0)
+        let observation = button.observe(\.imagePosition) { _, _ in writes.withLock { $0 += 1 } }
+        defer { observation.invalidate() }
+
+        statusBar.updateMenuBarAppearance()
+        statusBar.updateMenuBarAppearance()
+        XCTAssertEqual(writes.withLock { $0 }, 0)
+        XCTAssertTrue(button.image === initial)
+
+        let next: NSAppearance.Name = button.effectiveAppearance.name == .darkAqua ? .aqua : .darkAqua
+        button.appearance = try XCTUnwrap(NSAppearance(named: next))
+        statusBar.updateMenuBarAppearance()
+        let updated = try XCTUnwrap(button.image)
+        XCTAssertFalse(updated === initial)
+        statusBar.updateMenuBarAppearance()
+        XCTAssertTrue(button.image === updated)
     }
 
     func testRefreshingAnUnchangedLayoutKeepsTheSameImage() throws {
@@ -344,11 +514,17 @@ final class StatusBarLayoutTests: XCTestCase {
         )
     }
 
-    private func samples(_ image: NSImage) throws -> [UInt8] {
+    private func samples(_ image: NSImage, scale: CGFloat = 1) throws -> [UInt8] {
+        let bitmap = try renderBitmap(image, scale: scale)
+        let data = try XCTUnwrap(bitmap.bitmapData)
+        return Array(UnsafeBufferPointer(start: data, count: bitmap.bytesPerRow * bitmap.pixelsHigh))
+    }
+
+    private func renderBitmap(_ image: NSImage, scale: CGFloat) throws -> NSBitmapImageRep {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil,
-            pixelsWide: Int(image.size.width.rounded(.up)),
-            pixelsHigh: Int(image.size.height.rounded(.up)),
+            pixelsWide: Int((image.size.width * scale).rounded(.up)),
+            pixelsHigh: Int((image.size.height * scale).rounded(.up)),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ))
@@ -357,9 +533,9 @@ final class StatusBarLayoutTests: XCTestCase {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = context
         context.cgContext.clear(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+        context.cgContext.scaleBy(x: scale, y: scale)
         image.draw(in: NSRect(origin: .zero, size: image.size))
         context.flushGraphics()
-        let data = try XCTUnwrap(bitmap.bitmapData)
-        return Array(UnsafeBufferPointer(start: data, count: bitmap.bytesPerRow * bitmap.pixelsHigh))
+        return bitmap
     }
 }

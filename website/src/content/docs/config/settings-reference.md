@@ -37,10 +37,12 @@ Global switches: hotkeys, Hyper key, default layout, sleep, updates, IPC, animat
 | `defaultLayoutType` | string | `"niri"` | Layout used by workspaces whose own `layoutType` is `default`: `niri` or `dwindle`. |
 | `preventSleepEnabled` | boolean | `false` | Prevents idle display sleep while your user session is active. |
 | `updateChecksEnabled` | boolean | `true` | Automatic update checks. |
+| `tileSettingsWindow` *(optional)* | boolean | `false` | Tile the Settings window on the active workspace the next time it opens. Settings > General > Settings Window. |
 | `ipcEnabled` | boolean | `false` | Enables the IPC server used by `omniwmctl`. |
 | `animationsEnabled` | boolean | `true` | Animates window layout changes and other OmniWM-authored motion. macOS Reduce Motion turns them off regardless of this key. |
 | `animationSpeed` *(optional)* | float | `1.0` | Tiling animation speed multiplier: `2.0` is twice as fast, `0.5` is half as fast. Applies to Niri focus, window/column movement and resizing, Dwindle layout changes, workspace swipe settling, and workspace switch slides. Values are clamped to `0.25`–`4.0`; nonfinite values use `1.0`. Changes apply to newly started transitions. Direct gesture tracking, inertial scrolling, Overview, and Quake terminal animations keep their own behavior. |
-| `slideWorkspaceSwitches` *(optional)* | boolean | `false` | Workspace switches from shortcuts, the command palette and `omniwmctl` slide between workspaces like a workspace swipe, in the same direction as a workspace swipe, whether or not `workspaceSwipeEnabled` is on. Needs `animationsEnabled` and Screen Recording; without them, or while the destination workspace has no captured preview yet, the switch is instant. While on, OmniWM keeps previews of the neighboring workspaces captured in the background. Settings > Appearance > App & Motion. |
+| `slideWorkspaceSwitches` *(optional)* | boolean | `false` | Workspace switches from shortcuts, the command palette and `omniwmctl` slide between workspaces like a workspace swipe, in the direction set by `workspaceSlideDirection`, whether or not `workspaceSwipeEnabled` is on. Needs `animationsEnabled` and Screen Recording; without them, or while the destination workspace has no captured preview yet, the switch is instant. While on, OmniWM keeps previews of the neighboring workspaces captured in the background. Settings > Appearance > App & Motion. |
+| `workspaceSlideDirection` *(optional)* | string | `"swipe"` | Direction of the `slideWorkspaceSwitches` slide: `swipe` (the same direction as a workspace swipe), `horizontal` or `vertical`. Trackpad swipes are unaffected. Settings > Appearance > App & Motion. |
 | `focusBorderFadeIn` *(optional)* | boolean | `false` | Briefly fades in the destination window's focus border after an animated workspace switch or swipe. Enable Animations must be on and macOS Reduce Motion must be off. Settings > Appearance > Window Borders. |
 | `focusBorderFadeInDuration` *(optional)* | float | `0.12` | Seconds the `focusBorderFadeIn` fade takes. Values are clamped to `0.1`–`1.0`; nonfinite values use the default. Settings > Appearance > Window Borders. |
 | `pausePalettePasteDuringSecureInput` *(optional)* | boolean | `true` | While macOS Secure Input is on, command palette clipboard entries don't paste. Set to `false` when an app holds Secure Input in the background and you still want to paste from the palette. Keyboard modes don't start during Secure Input either way, and macOS still pauses Hyper and left/right-specific shortcuts, and those on letter, number or symbol keys without Control or Command. Settings > Keyboard Shortcuts > Controls. |
@@ -191,7 +193,7 @@ Options for the scrolling (Niri) layout.
 | `keepSizesOnSettingsChange` *(optional)* | boolean | `false` | Changing Visible Containers or the default span in Settings leaves open columns as they are. |
 | `resizeStepPercent` *(optional)* | integer | `5` | Increment for Niri grow/shrink actions in percentage points, clamped to 1–100. Applies to container primary, window primary, and window secondary spans. Explicit CLI sizes are unaffected. |
 | `edgeGaps` *(optional)* | boolean | `true` | Keeps the inner gap between columns and the screen edges, in addition to the outer gaps. `false` uses the inner gap only between columns and between stacked windows. A lone window is unaffected. |
-| `shrinkToFit` *(optional)* | boolean | `false` | Resizing a column with the keyboard (set, adjust or cycle its span) resizes the other visible columns, up to the Visible Containers count, so together they fill the working area, keeping each within its size limits. The same fit also runs on its own when the sizes behind the row change and the visible columns would extend past the working area: a window refuses the size it was given, a window opens or closes, Balance Sizes runs, or the gaps, the display or the Visible Containers count change. Each column keeps its own width, which comes back once the row fits without it. When the minimums can't all fit, whole columns move out of view. Moving focus, mouse resizing and rows with a full-span column are left alone. |
+| `shrinkToFit` *(optional)* | boolean | `false` | Resizing a column with the keyboard (set, adjust or cycle its span) resizes the other visible columns, up to the Visible Containers count, to fill the working area within their size limits. The same fit also runs on its own when the sizes behind the row change and the visible columns would extend past the working area: a window refuses the size it was given, a window opens or closes, Balance Sizes runs, or the gaps, the display or the Visible Containers count change. Each column keeps its own width, which comes back once the row fits without it. When the minimums can't all fit, whole columns move out of view. Moving focus doesn't trigger a fit. The automatic fit skips rows with a full-span column. Dragging a window edge along the strip also fits the other columns when you release it. |
 | `moveWindowStacksIntoColumn` *(optional)* | boolean | `true` | Moving a lone window left or right stacks it into the adjacent column, or swaps the two columns when the windows' minimum sizes don't fit in one. `false` swaps its column with the adjacent one instead, unless the adjacent column is tabbed: then the window joins its tabs. A window that shares a column still moves out into its own column. With `false`, Move Window to Monitor gives the window its own column on the destination display. |
 | `edgePeekPercent` *(optional)* | float | `0.0` | Peripheral Vision: keeps a strip of the next column showing at each screen edge that has more columns beyond it, as a percentage of the display's width for horizontal strips or height for vertical strips, clamped to 0–10. `0` shows none. Columns are laid out no larger along the strip than the display minus these strips, unless a window's minimum size or the size it is known to settle at needs more; the strip is then smaller or absent. An edge shared with another display shows none. A display can set its own value with `edgePeekPercent` in its monitor Niri settings. |
 
@@ -360,6 +362,7 @@ The seven optional `overviewGesture…` and `window…` keys below configure Ove
 | `scrollEnabled` | boolean | `true` | Trackpad column scrolling (`fingerCount`) and modifier + mouse scroll wheel scrolling along the Niri primary axis; `false` turns off both. |
 | `scrollSensitivity` | float | `5.0` | Trackpad scroll gesture sensitivity. |
 | `mouseWheelSensitivity` (optional) | float | `1.0` | Smooth mouse-wheel navigation multiplier, clamped to `0.1`–`10.0`. Higher values require less wheel movement to switch columns. Standard discrete wheel steps still move one column per notch. Applies only while the mouse scroll modifier is held. Normal app scrolling is unchanged. |
+| `mouseMoveModifier` *(optional)* | string | `"off"` | Modifier chord to hold while left-dragging inside a tiled window to move it in Niri or Dwindle. Choose `off` or a combination of `control`, `option`, `command` and `shift` in that order, such as `option` or `controlOptionShift`. |
 | `mouseResizeModifier` *(optional)* | string | `"off"` | Modifier chord to hold while right-dragging inside a tiled window to resize it in Niri or Dwindle. Choose `off` or a combination of `control`, `option`, `command` and `shift` in that order, such as `option` or `controlOptionShift`. |
 | `scrollModifierKey` | string | `"optionShift"` | Modifier for wheel scrolling: `optionShift`, `controlShift`, `commandShift`, `controlOptionShift`, `optionCommandShift`, `controlCommandShift`, or `controlOptionCommandShift`. The System Hyper Trigger does not add modifiers to wheel events. |
 | `fingerCount` | integer | `3` | Trackpad column-scroll finger count: `3` or `4`. |
@@ -367,7 +370,7 @@ The seven optional `overviewGesture…` and `window…` keys below configure Ove
 | `trackpadScrollStyle` | string | `"snap"` | `snap` (snap to columns) or `momentum`. |
 | `workspaceSwipeEnabled` | boolean | `false` | Trackpad swipe switches to the next/previous workspace. |
 | `workspaceSwipeFingerCount` | integer | `3` | Workspace-swipe finger count: `2`, `3`, or `4`. |
-| `workspaceSwipeAxis` | string | `"vertical"` | Workspace-swipe axis: `horizontal` or `vertical`. Workspace switch slides from shortcuts go the same way as workspace swipes. |
+| `workspaceSwipeAxis` | string | `"vertical"` | Workspace-swipe axis: `horizontal` or `vertical`. Workspace switch slides from shortcuts go the same way unless `general.workspaceSlideDirection` overrides it. |
 | `workspaceSwipeEdgeBehavior` *(optional)* | string | `"cycle"` | What a workspace swipe does past the first or last workspace: `cycle` wraps around, `none` ignores the swipe, and `onePast` moves from the last occupied workspace to an empty one, creating it if needed, while ignoring swipes past an empty last workspace or before the first. Applies to trackpad swipes. See [`workspaceSwitchWrapAround`](#general) for Next and Previous Workspace commands. |
 | `workspaceSwipeSensitivity` *(optional)* | float | `1.0` | Workspace-swipe travel multiplier, clamped to `0.5…5.0`. Higher values switch workspaces with less finger travel once a swipe starts. |
 | `overviewGestureEnabled` *(optional)* | boolean | `false` | Enable the trackpad gesture that opens Overview with an upward swipe and closes it with a downward swipe. |
@@ -388,14 +391,21 @@ Overview follows your fingers like Mission Control. Swipe up with the configured
 
 Extra readouts beside the menu bar icon.
 
+Turn on `pillStyle` to show the active workspace in the macOS menu bar. Use `showAllMonitors` to include other displays and `showStateBadges` to control the indicators.
+
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | Shows OmniWM's item in the macOS menu bar. When off, the item and its state icons are gone; the OmniWM button on OmniShell bars keeps the same menu, and Settings opens from the command palette, with a shortcut you assign or `omniwmctl command open-settings`, or by opening OmniWM again. |
-| `showWorkspaceName` | boolean | `false` | Shows the active workspace beside the menu bar icon. |
+| `showWorkspaceName` | boolean | `false` | Shows the active workspace as text beside the menu bar icon with the standard style. |
+| `pillStyle` | boolean | `false` | Shows the active workspace as an accent-colored pill. |
+| `showAllMonitors` | boolean | `false` | With workspace pills enabled, shows the active workspace on every display and highlights the focused display. |
+| `showStateBadges` | boolean | `true` | Adds badges for fullscreen, off-screen Niri columns, tabbed columns, Dwindle, and visible floating windows. Applies to workspace pills. |
 | `showLayout` | boolean | `false` | Shows the active workspace’s resolved Niri or Dwindle layout, independently of `showWorkspaceName`. The OmniWM button on OmniShell bars shows the same layout glyph beside its logo, using the layout of the workspace active on that bar’s display. |
 | `showAppNames` | boolean | `false` | Also shows the focused app's name. |
 | `useWorkspaceId` | boolean | `false` | Shows the workspace number instead of its name. |
-| `showIcon` | boolean | `true` | Shows the OmniWM icon beside the workspace or layout. When off, state icons still appear for diagnostics, Secure Input, and keyboard modes. Has no effect while both `showWorkspaceName` and `showLayout` are off. |
+| `showIcon` | boolean | `true` | Shows the OmniWM icon beside the workspace or layout. When off, state icons still appear for diagnostics, Secure Input, and keyboard modes. Has no effect when the menu bar item shows neither a workspace nor a layout. |
+
+Enable **Workspace Pills** in **Settings → Menu Bar → macOS Status Item** to use this style.
 
 If workspace information is unavailable, the item falls back to the OmniWM icon; state icons retain precedence.
 
@@ -407,9 +417,9 @@ Contents of the OmniWM status menu panel (the dropdown on OmniWM's menu bar item
 | --- | --- | --- | --- |
 | `showControls` | boolean | `true` | Master switch for the CONTROLS grid and its help card. |
 | `showControlHelp` | boolean | `true` | Shows the description card under the controls grid. Has no effect while `showControls` is off. |
-| `showMenuItems` | boolean | `true` | Master switch for OmniWM's own rows: Settings, App Rules, Open Shell Folder, Check for Updates…, Advanced, Diagnostics, Help & Links, Omni Sponsors. Quit OmniWM always stays. |
-| `hiddenControls` | string array | `{}` | Control tiles to hide individually: `bordersEnabled`, `workspaceBarEnabled`, `preventSleepEnabled`, `focusFollowsMouse`, `focusCrossesMonitorAtEdge`, `moveMouseToFocusedWindow`, `focusFollowsWindowToMonitor`, `moveCrossesMonitorAtEdge`, `mouseWarpEnabled`, `hiddenBarEnabled`. |
-| `hiddenMenuItems` | string array | `{}` | OmniWM rows to hide individually: `hiddenIcons`, `settings`, `appRules`, `openShellFolder`, `checkForUpdates`, `advanced`, `diagnostics`, `helpLinks`, `sponsors`. |
+| `showMenuItems` | boolean | `true` | Master switch for OmniWM's own rows: Show Hidden Icons, Settings, App Rules, Open Shell Folder, Community, Check for Updates…, Advanced, Diagnostics, Help & Links, Omni Sponsors. Quit OmniWM always stays. |
+| `hiddenControls` | string array | `{}` | Control tiles to hide individually: `bordersEnabled`, `workspaceBarEnabled`, `preventSleepEnabled`, `focusFollowsMouse`, `focusCrossesMonitorAtEdge`, `moveMouseToFocusedWindow`, `focusFollowsWindowToMonitor`, `moveCrossesMonitorAtEdge`, `mouseWarpEnabled`, `hiddenBarEnabled`, `inactiveDimmingEnabled`. |
+| `hiddenMenuItems` | string array | `{}` | OmniWM rows to hide individually: `hiddenIcons`, `settings`, `appRules`, `openShellFolder`, `community`, `checkForUpdates`, `advanced`, `diagnostics`, `helpLinks`, `sponsors`. |
 
 The master switches and the per-item arrays are independent: turning a master off hides the group without changing the individual choices, so turning it back on restores exactly the previous selection. Unknown ids are ignored.
 
@@ -601,15 +611,17 @@ An array of tables, one per custom template.
 
 ## scratchpads
 
-Optional labels for the ten scratchpad slots. A label replaces the slot number in the workspace bar and in `omniwmctl` output.
+Scratchpad behavior and optional labels for the ten scratchpad slots. A label replaces the slot number in the workspace bar and in `omniwmctl` output.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
+| `autoHide` *(optional)* | boolean | `false` | Parks the revealed scratchpad when a window outside it takes focus, and leaves that window focused. See [Hiding when you focus another window](/features/scratchpads/#hiding-when-you-focus-another-window). |
 | `labels` | table | `{}` | Slot number (`1`–`10`) → label string. |
 
 ```lua
 return {
     scratchpads = {
+        autoHide = true,
         labels = {
             ["1"] = "term",
             ["2"] = "notes",

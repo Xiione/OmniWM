@@ -38,7 +38,7 @@ extension WorkspaceManager {
               entry.layoutReason == .standard,
               !isWindowSuppressedByMacOS(entry)
         else { return false }
-        return !isHiddenInCorner(entry.token)
+        return entry.hiddenState == nil
     }
 
     private func barVisibleFloatingEntries(in workspace: WorkspaceDescriptor.ID) -> [WindowState] {
@@ -81,13 +81,6 @@ extension WorkspaceManager {
 
     func entry(forWindowId windowId: Int) -> WindowState? {
         windowQueries.entry(forWindowId: windowId)
-    }
-
-    func entry(forWindowId windowId: Int, inVisibleWorkspaces: Bool) -> WindowState? {
-        guard inVisibleWorkspaces else {
-            return windowQueries.entry(forWindowId: windowId)
-        }
-        return windowQueries.entry(forWindowId: windowId, inVisibleWorkspaces: visibleWorkspaceIds())
     }
 
     func allEntries() -> [WindowState] {

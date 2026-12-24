@@ -68,6 +68,7 @@ final class EventInterpreter: EventIntakeSink {
         case .leftMouseDown,
              .leftMouseUp,
              .mouseDragged,
+             .modifierMouseMove,
              .modifierMouseResizeDragged,
              .modifierMouseResizeReleased,
              .mouseMoved,
@@ -103,6 +104,9 @@ final class EventInterpreter: EventIntakeSink {
 
         case let .mouseDragged(button, location):
             handler.dispatchQueuedMouseDragged(at: location, button: button)
+
+        case let .modifierMouseMove(location, released):
+            handler.handleModifierMouseMove(at: location, released: released)
 
         case let .modifierMouseResizeDragged(location):
             handler.queueModifierMouseResize(at: location)
@@ -210,6 +214,7 @@ final class EventInterpreter: EventIntakeSink {
     ) {
         switch event {
         case let .activated(pid):
+            AppAXContextRegistry.contexts[pid]?.restoreEnhancedUIIfIdle()
             controller.axEventHandler.handleAppActivation(
                 pid: pid,
                 source: .workspaceDidActivateApplication

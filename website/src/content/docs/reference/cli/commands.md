@@ -23,7 +23,7 @@ omniwmctl <command> [arguments...] [--format json|ndjson|table|tsv|text] [--json
 | `rule` | remote | Manage persisted window rules and reapply them to windows |
 | `workspace` | remote | Perform workspace actions such as focusing, moving, or renaming by workspace name |
 | `window` | remote | Perform window actions using session-scoped opaque IDs; it also supports [window marks](/reference/cli/actions/#window-marks) and [window gather](/reference/cli/actions/#window-gather) |
-| `shell` | remote | Set [values for Luau bar widgets](/reference/cli/actions/#shell-widgets) or open their popouts |
+| `shell` | remote | Control [widgets and drawers](/reference/cli/actions/#shell-widgets), change profiles and themes, or copy a widget or library for editing |
 | `subscribe` | remote | Stream the subscribe handshake plus live event envelopes as JSON |
 | `watch` | remote | Consume subscription events and run a child command once per event |
 | `help`, `--help`, `-h` | local | Print CLI usage text without connecting to IPC |
@@ -99,6 +99,8 @@ omniwmctl command <command-path> [arguments...]
 
 `command move <direction>` follows the active layout's orientation and configured edge behavior, including optional monitor crossing. The explicit consume-or-expel commands use fixed Niri column order, never wrap or cross monitors, and cannot be assigned as shortcuts.
 
+`command move <direction>` and the four consume and expel commands return `no_change` when the layout stays unchanged. For example, `command move up` on a lone window in a horizontal Niri column has nowhere to go if there is no monitor above it. A successful column swap or monitor transfer returns `executed`.
+
 In Dwindle, `focus left/right` remains spatial. `focus up/down` traverses a group's eligible tabs; at the group edge it tries a spatial neighbor, then the configured monitor transition, and wraps locally only when neither exit succeeds. `move <direction>` joins a singleton with the touching tile or extracts only the active member from a group onto that side. Moving between two existing groups is a two-step extract-then-join operation. Use `move-column <direction>` when the complete tile or group should move instead.
 
 ### Workspace Switching
@@ -167,10 +169,13 @@ Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever
 | `command set-window-primary-span` | `<size-change>` | niri | Set or adjust the focused window primary span |
 | `command set-window-secondary-span` | `<size-change>` | niri | Set or adjust the focused window secondary span |
 | `command set-visible-containers` | `<number>` | shared | Set how many Niri columns fit on screen, from 1 to 5, or `0` for Off, as the Visible Containers setting does |
+| `command set-center-focused-column` | `never\|always\|on-overflow` | shared | Change the global Niri **Center Focused Column** setting from any workspace |
 
 `<size-change>` accepts fixed pixels (`100`), proportions (`50%`), fixed deltas (`+10`), or proportional deltas (`-10%`).
 
 `command align-column` moves the viewport once and leaves focus, widths and settings alone. It works with **Center Focused Column** set to **Always**, and the next focus move follows that setting. Left and right use the effective working-area gaps and make room for edge peeks when enabled. The viewport can stop at a strip end. A fullscreen or oversized column uses its usual fit behavior. Left and right leave a lone window using **Fill** or **Custom** fit, or a strip centered by **Always Center Single Column**, in place. Use `command align-column center` in place of `command center-column`.
+
+Use `omniwmctl command set-center-focused-column on-overflow` to keep neighboring columns together when they fit. Use `always` to center each column you focus or `never` to scroll only as needed. The setting is saved in [`settings.luau`](/config/settings-reference/#niri) and survives a restart. The file spells `on-overflow` as `onOverflow`. Displays with their own override keep it. Selecting the current global value returns `no_change`.
 
 ### Dwindle Operations
 
@@ -210,6 +215,15 @@ See [cycling widths](/features/macos-fusion/#resizing) for how `cycle-size` and 
 | `command rescue-offscreen-windows` | — | shared | Clamp tracked floating windows back onto their visible monitors |
 | `command scratchpad assign <number>` | — | shared | Assign the focused window to scratchpad 1-10, or remove it when already there |
 | `command scratchpad toggle <number>` | — | shared | Show or hide the windows in scratchpad 1-10 |
+
+### OmniShell Apps
+
+For an [OmniShell app](/omnishell/guides/apps/), use its folder name under `~/.config/omniwm/apps/` as `<app-id>`. These commands only work with apps hosted by OmniWM.
+
+| Command | Arguments | Layout | Description |
+|---------|-----------|--------|-------------|
+| `command app-open` | `<app-id>` | shared | Focus the app’s most recently used window, or open one if none exists |
+| `command app-new-window` | `<app-id>` | shared | Open a new window even if the app is already open |
 
 ### UI Toggles
 

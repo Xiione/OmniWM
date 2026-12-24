@@ -35,6 +35,8 @@ extension SettingsSearchIndex {
         setting("Startup", section: .general, anchor: "Startup"),
         setting("Start at Login", section: .general, anchor: "Start at Login"),
         setting("Open Login Items Settings...", section: .general, anchor: "Open Login Items Settings..."),
+        setting("Settings Window", section: .general, anchor: "Settings Window"),
+        setting("Tile Settings Window", section: .general, anchor: "Tile Settings Window"),
         setting("Updates", section: .general, anchor: "Updates"),
         setting("Check for Updates Automatically", section: .general, anchor: "Check for Updates Automatically"),
         setting("Check for Updates...", section: .general, anchor: "Check for Updates..."),
@@ -43,6 +45,7 @@ extension SettingsSearchIndex {
         setting("Show app icons in tab rails", section: .appearance, tab: "app", anchor: "Show app icons in tab rails"),
         setting("Enable Animations", section: .appearance, tab: "app", anchor: "Enable Animations"),
         setting("Slide Workspace Switches", section: .appearance, tab: "app", anchor: "Slide Workspace Switches"),
+        setting("Slide Direction", section: .appearance, tab: "app", anchor: "Slide Direction"),
         setting("Tiling Animation Speed", section: .appearance, tab: "app", anchor: "Tiling Animation Speed"),
         setting("Window Borders", section: .appearance, tab: "borders", anchor: "Window Borders"),
         setting("Enable Borders", section: .appearance, tab: "borders", anchor: "Enable Borders"),
@@ -84,6 +87,9 @@ extension SettingsSearchIndex {
         setting("Status Bar", section: .menuBar, tab: "status", anchor: "Status Bar"),
         setting("Show OmniWM in Menu Bar", section: .menuBar, tab: "status", anchor: "Show OmniWM in Menu Bar"),
         setting("Show Workspace", section: .menuBar, tab: "status", anchor: "Show Workspace"),
+        setting("Workspace Pills", section: .menuBar, tab: "status", anchor: "Workspace Pills"),
+        setting("Show All Displays", section: .menuBar, tab: "status", anchor: "Show All Displays"),
+        setting("Show Workspace State Badges", section: .menuBar, tab: "status", anchor: "Show Workspace State Badges"),
         setting("Show Layout", section: .menuBar, tab: "status", anchor: "Show Layout"),
         setting("Use Workspace Number", section: .menuBar, tab: "status", anchor: "Use Workspace Number"),
         setting("Show Focused App", section: .menuBar, tab: "status", anchor: "Show Focused App"),
@@ -188,6 +194,11 @@ extension SettingsSearchIndex {
         setting("Layout Algorithm", section: .workspaces, anchor: "Layout Algorithm"),
         setting("Wrap Around", section: .workspaces, anchor: "Wrap Around"),
         setting("Restore Windows of Reopened Apps", section: .workspaces, anchor: "Restore Windows of Reopened Apps"),
+        setting(
+            "Hide Scratchpad When I Focus Another Window",
+            section: .workspaces,
+            anchor: "Hide Scratchpad When I Focus Another Window"
+        ),
         setting("Delete Workspace", section: .workspaces, anchor: "Delete Workspace"),
         setting("Cancel", section: .workspaces, anchor: "Cancel"),
         setting("Display Name (optional)", section: .workspaces, anchor: "Display Name (optional)"),
@@ -242,6 +253,7 @@ extension SettingsSearchIndex {
         setting("macOS Gestures", section: .mouseTrackpad, tab: "trackpad", anchor: "macOS Gestures"),
         setting("Open Trackpad Settings", section: .mouseTrackpad, tab: "trackpad", anchor: "Open Trackpad Settings"),
         setting("Mouse Move & Resize", section: .mouseTrackpad, tab: "mouse", anchor: "Mouse Move & Resize"),
+        leftDragMoveSetting,
         rightDragResizeSetting,
         setting(
             "Dwindle Group Across Displays",
@@ -336,6 +348,13 @@ extension SettingsSearchIndex {
 }
 
 extension SettingsSearchIndex {
+    private static let leftDragMoveSetting = setting(
+        "Left-Drag Move Modifier",
+        section: .mouseTrackpad,
+        tab: "mouse",
+        anchor: "Left-Drag Move Modifier"
+    )
+
     private static let rightDragResizeSetting = setting(
         "Right-Drag Resize Modifier",
         section: .mouseTrackpad,

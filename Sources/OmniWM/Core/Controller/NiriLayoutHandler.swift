@@ -52,7 +52,7 @@ enum StructuralMutationOutcome: Equatable {
     var layoutStepClock: @MainActor () -> TimeInterval = { CACurrentMediaTime() }
     var overflowReports: [WindowToken: TimeInterval] = [:]
     var isOverflowCheckScheduled = false
-    var unshownOverflowMessage: UnshownOverflowMessage?
+    var pendingColumnMessage: PendingColumnMessage?
     var preservedOverviewViewports: Set<WorkspaceDescriptor.ID> = []
 
     struct NiriLayoutPass {
@@ -152,8 +152,7 @@ enum StructuralMutationOutcome: Equatable {
         in workspaceId: WorkspaceDescriptor.ID,
         raisesWindow: Bool = true,
         defersRetryRaise: Bool = false,
-        queuesCoveredFocus: Bool = false,
-        checksLandingCoverage: Bool = false
+        queuesCoveredFocus: Bool = false
     ) {
         guard let controller else { return }
         let viewportState = controller.workspaceManager.niriViewportState(for: workspaceId)
@@ -173,8 +172,7 @@ enum StructuralMutationOutcome: Equatable {
                 raisesWindow: raisesWindow,
                 defersRetryRaise: defersRetryRaise,
                 requiresWorkerRaise: crossesFullscreen,
-                queuesCoveredFocus: queuesCoveredFocus,
-                checksNiriLandingCoverage: checksLandingCoverage && !crossesFullscreen
+                queuesCoveredFocus: queuesCoveredFocus
             )
         }
         requestLayoutCommandRelayout(in: workspaceId)
@@ -273,6 +271,7 @@ struct NodeActivationOptions {
     let orientation: Monitor.Orientation
     let workingFrame: CGRect
     let gaps: CGFloat
+    var layoutScale: CGFloat?
 
     func interactionContext(motion: MotionSnapshot) -> NiriInteractionContext {
         NiriInteractionContext(
@@ -310,7 +309,7 @@ struct NodeActivationOptions {
     func predictedFrames(
         state: ViewportState, at animationTime: TimeInterval, edgeTuck: NiriEdgeTuck = .settledOnly
     ) -> [WindowToken: CGRect] {
-        let scale = NSScreen.screens.first(where: { $0.displayId == monitor.displayId })?
+        let scale = layoutScale ?? NSScreen.screens.first(where: { $0.displayId == monitor.displayId })?
             .backingScaleFactor ?? 2.0
         let layoutFrames = controller.layoutFrames(for: monitor, scale: scale)
         let workingArea = WorkingAreaContext(
@@ -346,15 +345,40 @@ struct NodeActivationOptions {
         predictedFrames(state: state, at: .infinity)
     }
 
-    func preparePredictedSizeAnimation(state: ViewportState, oldFrames: [WindowToken: CGRect]) {
+    func captureTransferFrames() -> [WindowToken: CGRect] {
+        guard motion.animationsEnabled, orientation == .vertical || windowNode.transferResize != nil else { return [:] }
+        return engine.captureWindowFrames(in: wsId)
+    }
+
+    func prepareTransferAnimation(state: ViewportState, oldFrames: [WindowToken: CGRect]) {
+        guard !oldFrames.isEmpty else { return }
+        let manager = controller.workspaceManager
         let now = engine.animationClock?.now() ?? CACurrentMediaTime()
-        engine.animateFilledSizeChanges(
-            in: wsId,
-            oldFrames: oldFrames,
-            newFrames: engine.framesIncludingSizeAnimations(settledFrames(state: state), in: wsId, at: now),
-            motion: motion,
-            orientation: orientation
+        let sample = manager.animationDriver.plannedRenderSample(
+            in: wsId, localState: state, storeOffset: manager.niriViewportState(for: wsId).viewOffset, at: now
         )
+        var presented = state
+        presented.viewOffset = sample.offset
+        let frames = predictedFrames(state: presented, at: sample.time)
+        let horizontal = orientation == .horizontal
+        let config = motion.scaled(engine.windowMovementAnimationConfig)
+        let refreshRate = engine.displayRefreshRate(in: wsId)
+        for (token, frame) in frames {
+            guard let prior = oldFrames[token] else { continue }
+            let delta = horizontal ? prior.minX - frame.minX : prior.minY - frame.minY
+            guard delta != 0, let window = engine.findNode(for: token, in: wsId) else { continue }
+            window.animateMoveFrom(
+                displacement: horizontal ? CGPoint(x: delta, y: 0) : CGPoint(x: 0, y: delta),
+                yContainmentFrame: horizontal ? nil : monitor.frame,
+                startTime: sample.time, config: config, displayRefreshRate: refreshRate,
+                animated: true
+            )
+        }
+        if let crossing = windowNode.transferResize?.crossing {
+            engine.synchronizeCrossing(
+                crossing, in: wsId, config: config, at: sample.time
+            )
+        }
     }
 
     func prepareCapturedAnimation(oldFrames: [WindowToken: CGRect]) {

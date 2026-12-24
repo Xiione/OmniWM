@@ -14,13 +14,18 @@ extension WMController {
         requiresWorkerRaise: Bool = false,
         gestureLandingOrientation: Monitor.Orientation? = nil,
         queuesCoveredFocus: Bool = false,
-        checksNiriLandingCoverage: Bool = false,
-        requiresAppliedFocus: Bool = false
+        requiresAppliedFocus: Bool = false,
+        isFocusRestoration: Bool = false
     ) -> ManagedFocusRequest? {
         let token = workspaceManager.entry(for: token)?.target.hostedMetadata == nil
             ? token : shellAppWindowManager.activeSheet(for: token) ?? token
-        guard let entry = focusableEntry(for: token, origin: origin) else { return nil }
-        let handoff = prepareFocusHandoff(for: token)
+        guard let entry = focusableEntry(for: token, origin: origin, isFocusRestoration: isFocusRestoration)
+        else { return nil }
+        let active = intentLedger.activeManagedRequest
+        if origin == .focusFollowsMouse, let active, isPendingHover(active, for: entry) {
+            return active
+        }
+        let handoff = prepareFocusHandoff(for: token, activeRequest: active)
         let isSameAppFocus = (defersRetryRaise || gestureLandingOrientation != nil)
             && (handoff.preferredSourceToken ?? workspaceManager.renderableFocusToken)?.pid == token.pid
         let needsWorkerRaise = if !raisesWindow, !requiresWorkerRaise, let gestureLandingOrientation {
@@ -30,7 +35,7 @@ extension WMController {
         }
         let request = publishManagedFocusRequest(
             entry, origin: origin, defersRetryRaise: defersRetryRaise,
-            requiresWorkerRaise: needsWorkerRaise, checksNiriLandingCoverage: checksNiriLandingCoverage
+            requiresWorkerRaise: needsWorkerRaise, isFocusRestoration: isFocusRestoration
         )
 
         let allowsRaise = shouldRaiseManagedFocus(request.origin, entry: entry, request: request)
@@ -83,7 +88,8 @@ extension WMController {
 
     private func deferInactiveDwindleGroupFocus(
         _ entry: WindowState,
-        origin: ManagedFocusOrigin
+        origin: ManagedFocusOrigin,
+        isFocusRestoration: Bool
     ) -> Bool {
         let workspaceId = entry.workspaceId
         guard entry.mode == .tiling,
@@ -104,7 +110,8 @@ extension WMController {
         return dwindleLayoutHandler.activateWindow(
             entry.token,
             in: workspaceId,
-            origin: origin
+            origin: origin,
+            isFocusRestoration: isFocusRestoration
         ) == .activated
     }
 
@@ -112,7 +119,9 @@ extension WMController {
         focusWindow(handle.id)
     }
 
-    private func focusableEntry(for token: WindowToken, origin: ManagedFocusOrigin) -> WindowState? {
+    private func focusableEntry(
+        for token: WindowToken, origin: ManagedFocusOrigin, isFocusRestoration: Bool
+    ) -> WindowState? {
         guard origin != .focusFollowsMouse || focusFollowsMouseEnabled else { return nil }
         if origin == .focusFollowsMouse,
            mouseEventHandler.hasLatestFocusFollowsMouseSample,
@@ -134,18 +143,31 @@ extension WMController {
             }
             return nil
         }
-        if deferInactiveDwindleGroupFocus(entry, origin: origin) {
+        if deferInactiveDwindleGroupFocus(entry, origin: origin, isFocusRestoration: isFocusRestoration) {
             return nil
         }
 
         return entry
     }
 
-    private func prepareFocusHandoff(for token: WindowToken) -> FocusHandoffSelection {
+    private func isPendingHover(_ request: ManagedFocusRequest, for entry: borrowing WindowState) -> Bool {
+        guard request.origin == .focusFollowsMouse, request.phase == .awaitingConfirmation,
+              request.token == entry.token, request.workspaceId == entry.workspaceId,
+              !settings.focus.raiseOnMouseFocusUntracked, workspaceManager.renderableFocusToken?.pid == entry.pid
+        else { return false }
+        return workspaceManager.pendingManagedFocusMatches(
+            token: entry.token, workspaceId: entry.workspaceId, requestId: request.requestId
+        )
+    }
+
+    private func prepareFocusHandoff(
+        for token: WindowToken,
+        activeRequest: ManagedFocusRequest?
+    ) -> FocusHandoffSelection {
         var promotedHandoffSourceToken: WindowToken?
         var supersededHandoff: (request: ManagedFocusRequest, sourceToken: WindowToken)?
         var preferredSameAppSourceToken: WindowToken?
-        if let activeRequest = intentLedger.activeManagedRequest {
+        if let activeRequest {
             switch activeRequest.phase {
             case let .awaitingSameAppActivation(sourceToken, _):
                 if activeRequest.token == token {
@@ -171,18 +193,17 @@ extension WMController {
         origin: ManagedFocusOrigin,
         defersRetryRaise: Bool,
         requiresWorkerRaise: Bool,
-        checksNiriLandingCoverage: Bool
+        isFocusRestoration: Bool
     ) -> ManagedFocusRequest {
         let previousRequestId = intentLedger.activeManagedRequest?.requestId
         let request = intentLedger.beginManagedRequest(
             token: entry.token,
             workspaceId: entry.workspaceId,
-            origin: origin
+            origin: origin,
+            isFocusRestoration: isFocusRestoration
         )
         if defersRetryRaise || requiresWorkerRaise {
-            intentLedger.enableDeferredRetryRaise(
-                for: request, required: requiresWorkerRaise, landing: checksNiriLandingCoverage
-            )
+            intentLedger.enableDeferredRetryRaise(for: request, required: requiresWorkerRaise)
         }
         if let previousRequestId {
             scratchpadStacking.abortScratchpadStacking(matching: previousRequestId)

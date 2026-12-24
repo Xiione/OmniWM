@@ -26,6 +26,8 @@ Open **Settings > Styles & Widgets > Bar** to arrange widgets, select a widget f
 
 In **Settings > Styles & Widgets > Bar**, select **Workspaces** and turn on **Show Niri column groups**. The bundled Workspaces widget outlines icons that share a stacked or tabbed Niri column and marks the visible tab. Each group member has its own icon, so you can click it to focus that exact window. **Deduplicate App Icons** still applies to windows outside the column groups. The option is off by default.
 
+To save space, turn on **Hide icons on inactive workspaces** in the same widget. Every workspace except the one showing on that display shrinks to its label and keeps its click, menu and drop actions. A label appears even when **Show Labels** is off. App badges are hidden with the icons. A style that draws workspaces with its own widget may not use this option. It is off by default.
+
 ## System Stats
 
 Optionally show a System Stats button that opens a CPU, memory, GPU, disk, and uptime popup. The `Toggle System Stats` hotkey and `omniwmctl command toggle-system-stats` drive the same popup. They do nothing while the bar holding that button is hidden; if the widget isn't in the bar, as in Vitreus, the popup opens at the screen edge. See the [CLI reference](/reference/cli/overview/). The button is the shell's `system-stats` widget, so it must stay in one of the bar's groups (`trailing` by default).
@@ -108,6 +110,8 @@ return {
 ```
 
 The bar appears when the pointer touches the edge along its span, not anywhere along the display edge. Once visible, it stays up while the pointer moves along that edge on the same display. It hides when the pointer moves inward beyond the bar's thickness (height for horizontal bars, width for side bars) and interactions end. Menus, popups, previews, renaming, and sheets retain their display's bar; dragging can retain visible bars across displays.
+
+When **Mouse Warp** routes the same edge to another display, pause over the bar to reveal it. Keep pushing toward the other display to cross. You can also cross through the gap between split panels.
 
 The reveal edge follows the bar's placement and offsets. With no vertical offset, top bars reveal at the screen edge; below-menu-bar placement retains the path across the menu bar to the bar itself. There is no extra activation or retention padding and no animation.
 

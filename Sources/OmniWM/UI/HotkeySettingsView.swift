@@ -167,7 +167,7 @@ struct HotkeySettingsView: View {
                 }
             }
             .id("Shortcuts")
-
+        } results: {
             if !scriptBindings.isEmpty {
                 ScriptShortcutSection(
                     bindings: scriptBindings,
@@ -276,7 +276,7 @@ extension HotkeySettingsView {
     private func systemHyperTriggerFailureMessage(_ failure: SystemHyperTriggerFailure) -> String {
         switch failure {
         case .eventTapUnavailable:
-            "System Hyper trigger is unavailable: grant Input Monitoring permission."
+            "System Hyper could not capture input. If this continues, open Diagnostics to retry."
         case .capsLockRemapUnavailable:
             "System Hyper trigger is unavailable: Caps Lock remapping failed."
         }

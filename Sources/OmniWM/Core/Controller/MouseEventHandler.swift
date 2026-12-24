@@ -11,9 +11,16 @@ final class MouseEventHandler {
     weak var controller: WMController?
     let eventIntake: EventIntake
     let inputTapThread = InputTapThread()
+    private(set) lazy var tapRecovery: InputTapRecovery = {
+        let recovery = InputTapRecovery()
+        controller?.configureInputTapRecovery(recovery)
+        return recovery
+    }()
+
     var livePointer = LiveDragPointer()
     var liveDragSession: LiveDragSession?
     var liveCrossDisplayMove: LiveCrossDisplayMove?
+    var modifierDropPanel: ModifierDropPanel?
     var state = MouseInputState()
     var tapInputs = TapFilterInputs() {
         didSet {
@@ -40,8 +47,8 @@ final class MouseEventHandler {
         try? AXWindowService.frame($0)
     }
 
-    var titleBarHitProvider: @MainActor (pid_t, CGPoint) -> TitleBarHit? = {
-        TitleBarHitTest.hit(pid: $0, at: $1)
+    var titleBarHitProvider: @MainActor ((pid: pid_t, window: AXUIElement?), CGPoint) -> TitleBarHit? = {
+        TitleBarHitTest.hit(pid: $0.pid, at: $1, expectedWindow: $0.window)
     }
 
     var topmostWindowIdProvider: @MainActor (CGPoint) -> Int? = {
@@ -87,10 +94,12 @@ final class MouseEventHandler {
     }
 
     func cleanup() {
+        tapRecovery.clear()
         state.latestFocusFollowsMouseSample = nil
         clearNativeTitleBarDrag()
         state.nativeResizeCorrectionsByWindowId.removeAll()
         cancelActiveMouseInteraction()
+        destroyModifierDropPanel()
         releaseEdgeResizeHold()
         tapInputs.capturedInteractionButton = nil
         tapInputs.capturedOtherMouseButton = nil
@@ -277,9 +286,12 @@ final class MouseEventHandler {
             break
         }
     }
+}
 
+extension MouseEventHandler {
     func syncTapFilterSnapshot() {
         let capturedButton = tapInputs.capturedInteractionButton
+        let leftMoveModifier = controller?.settings.gestures.mouseMoveModifier.cgEventFlags ?? []
         var resolvedOtherButtonMask = claimedOtherMouseButtonMask()
         if let capturedOther = tapInputs.capturedOtherMouseButton,
            MouseButtonBinding.supportedButtons.contains(capturedOther)
@@ -303,7 +315,8 @@ final class MouseEventHandler {
         let inputSuppressed = isInputSuppressed
 
         inputTapThread.updateFilterSnapshot { snapshot in
-            snapshot.activeCapture = capturedButton
+            snapshot.publishCapture(capturedButton)
+            snapshot.leftMoveModifier = leftMoveModifier
             snapshot.rightResizeModifier = rightResizeModifier
             snapshot.claimedOtherButtonMask = otherButtonMask
             snapshot.capturesNativeResizeBaseline = capturesNativeResizeBaseline

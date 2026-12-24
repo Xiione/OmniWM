@@ -49,7 +49,9 @@ extension WMController {
               let entry = workspaceManager.entry(forWindowId: refusal.windowId),
               entry.axRef != nil,
               entry.mode == .tiling,
-              workspaceManager.hiddenState(for: entry.token) == nil
+              entry.layoutReason == .standard,
+              entry.hiddenState == nil,
+              !workspaceManager.matchesDisplayFrame(refusal.observedFrame)
         else {
             return
         }
@@ -113,7 +115,7 @@ extension WMController {
 
     func isSizeAnimating(_ token: WindowToken, in workspaceId: WorkspaceDescriptor.ID) -> Bool {
         guard let window = niriEngine?.findNode(for: token, in: workspaceId) else { return false }
-        if window.heightAnimation != nil { return true }
+        if window.transferResize != nil || window.heightAnimation != nil { return true }
         guard let column = window.parent as? NiriContainer else { return false }
         return column.hasWidthAnimationRunning || column.hasHeightAnimationRunning
     }

@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
+import os
 import re
 import subprocess
 import sys
+import time
+from functools import partial
 from pathlib import Path
 
 
@@ -62,10 +65,10 @@ TIMER_EDIT_COSTS = {
     "timer/edit-control": (1, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1),
     "timer/create": (16, 12, 3, 7, 0, 0, 0, 1, 1, 0, 0, 0, 0, 2, 1, 0, 2, 1),
     "timer/cancel": (1, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1),
-    "timer/refused": (2, 3, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 1),
+    "timer/refused": (1, 2, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1),
     "timer/retire": (2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0),
 }
-TIMER_REFUSED_COLD_TLS = (2, 3, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 1)
+TIMER_REFUSED_COLD_TLS = (1, 2, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1)
 TIMER_REARM_COSTS = {
     "timer/rearm": (7, 8, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1),
     "timer/replace-wait": (13, 15, 2, 4, 0, 0, 0, 1, 1, 0, 0, 0, 0, 3, 3, 0, 0, 0),
@@ -116,14 +119,14 @@ NIRI_SCROLL_NATIVE_COSTS = {
     "native/scroll-clamped": (100, 105, 6, 8, 73, 58),
     "native/scroll-refused": (63, 68, 1, 1, 39, 31),
     "reconcile/single": (220, 284, 13, 13, 117, 137),
-    "reconcile/packed": (429, 514, 17, 17, 168, 180),
-    "reconcile/excluded": (443, 534, 22, 22, 183, 201),
-    "reconcile/centered": (440, 525, 17, 17, 172, 182),
+    "reconcile/packed": (421, 506, 17, 17, 168, 180),
+    "reconcile/excluded": (436, 527, 22, 22, 183, 201),
+    "reconcile/centered": (429, 514, 17, 17, 172, 182),
 }
 ROUTES.update(WORKSPACE_ACTION_COSTS)
 ROUTES.update(NIRI_SCROLL_NATIVE_COSTS)
 GESTURE_PREVIEW_COSTS = {
-    "native/overview-pinch-began": (39, 52, 7, 8, 34, 36),
+    "native/overview-pinch-began": (32, 44, 6, 7, 28, 30),
     "native/overview-pinch-changed": (1, 2, 0, 1, 0, 0),
     "native/overview-pinch-ended": (3, 7, 0, 2, 0, 0),
     "native/swipe-update": (28, 33, 1, 2, 20, 15),
@@ -167,7 +170,7 @@ WIDGET_EXACT_COSTS = {
     ("widget/ingress-click", "producer"): (19, 19, 1, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 12, 0),
     ("widget/ingress-gesture", "producer"): (22, 21, 2, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 12, 0),
     ("widget/plain-render", "config"): (97, 104, 3, 8, 0, 0, 0, 2, 3, 1, 0, 0, 0, 3, 2, 135, 147, 0),
-    ("widget/plain-delivery", "producer"): (58, 85, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 58, 72, 0),
+    ("widget/plain-delivery", "producer"): (46, 73, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 57, 0),
     ("widget/plain-click", "config"): (42, 66, 9, 15, 0, 0, 0, 2, 3, 1, 0, 0, 0, 3, 2, 49, 85, 0),
     ("widget/plain-gesture", "config"): (42, 71, 9, 15, 0, 0, 0, 2, 3, 1, 0, 0, 0, 3, 2, 49, 90, 0),
     ("widget/worker-flex-click", "config"): (54, 81, 11, 20, 0, 0, 0, 2, 3, 1, 0, 0, 0, 3, 2, 60, 99, 0),
@@ -350,26 +353,26 @@ ROUTES.update(("gather/join", "gather/unchanged", "gather/refused"))
 PLACEMENT_ADMISSION_ROUTES = ("absent", "unmatched", "below", "tab", "redirect", "native-tab")
 PLACEMENT_ADMISSION_PHASES = ("event", "admit", "plan", "submit")
 PLACEMENT_ADMISSION_COSTS = {
-    ('absent', 'event'): (55, 72, 12, 15, 6, 0, 0, 7, 9, 4, 0, 0, 0, 1, 1, 51, 48, 0),
-    ('absent', 'admit'): (352, 473, 64, 72, 14, 0, 0, 53, 58, 9, 0, 0, 0, 3, 4, 491, 509, 0),
-    ('absent', 'plan'): (584, 744, 55, 56, 41, 0, 0, 4, 8, 0, 0, 0, 0, 1, 0, 236, 272, 0),
-    ('absent', 'submit'): (486, 601, 72, 80, 6, 0, 4, 29, 36, 1, 0, 0, 0, 0, 0, 508, 533, 0),
-    ('below', 'event'): (55, 72, 12, 15, 6, 0, 0, 7, 9, 4, 0, 0, 0, 1, 1, 51, 48, 0),
-    ('below', 'admit'): (357, 479, 65, 73, 14, 0, 0, 53, 58, 9, 0, 0, 0, 3, 4, 493, 511, 0),
-    ('below', 'plan'): (599, 762, 58, 59, 42, 0, 0, 5, 9, 0, 0, 0, 0, 1, 0, 244, 282, 0),
-    ('below', 'submit'): (486, 601, 72, 80, 6, 0, 4, 29, 36, 1, 0, 0, 0, 0, 0, 508, 533, 0),
-    ('tab', 'event'): (55, 72, 12, 15, 6, 0, 0, 7, 9, 4, 0, 0, 0, 1, 1, 51, 48, 0),
-    ('tab', 'admit'): (357, 479, 65, 73, 14, 0, 0, 53, 58, 9, 0, 0, 0, 3, 4, 493, 511, 0),
-    ('tab', 'plan'): (475, 611, 44, 44, 36, 0, 0, 5, 10, 0, 0, 0, 0, 1, 0, 217, 248, 0),
-    ('tab', 'submit'): (791, 1032, 118, 124, 12, 0, 1, 52, 55, 1, 0, 0, 0, 0, 0, 848, 926, 0),
-    ('redirect', 'event'): (55, 72, 12, 15, 6, 0, 0, 7, 9, 4, 0, 0, 0, 1, 1, 51, 48, 0),
-    ('redirect', 'admit'): (359, 480, 65, 73, 14, 0, 0, 53, 58, 9, 0, 0, 0, 3, 4, 499, 519, 0),
-    ('redirect', 'plan'): (561, 721, 55, 56, 41, 0, 0, 4, 8, 0, 0, 0, 0, 1, 0, 236, 272, 0),
-    ('redirect', 'submit'): (485, 596, 69, 75, 6, 0, 4, 26, 35, 1, 0, 0, 0, 0, 0, 509, 533, 0),
-    ('native-tab', 'event'): (55, 72, 12, 15, 6, 0, 0, 7, 9, 4, 0, 0, 0, 1, 1, 51, 48, 0),
-    ('native-tab', 'admit'): (352, 473, 64, 72, 14, 0, 0, 53, 58, 9, 0, 0, 0, 3, 4, 491, 509, 0),
-    ('native-tab', 'plan'): (553, 834, 78, 80, 64, 0, 0, 4, 14, 0, 0, 0, 0, 5, 0, 240, 356, 0),
-    ('native-tab', 'submit'): (583, 783, 94, 100, 12, 0, 1, 49, 52, 1, 0, 0, 0, 0, 0, 600, 670, 0),
+    ('absent', 'event'): (30, 46, 11, 14, 6, 0, 0, 3, 5, 4, 0, 0, 0, 1, 1, 18, 15, 0),
+    ('absent', 'admit'): (299, 418, 61, 70, 14, 0, 0, 44, 49, 9, 0, 0, 0, 3, 4, 417, 435, 0),
+    ('absent', 'plan'): (577, 737, 55, 56, 41, 0, 0, 4, 8, 0, 0, 0, 0, 1, 0, 236, 272, 0),
+    ('absent', 'submit'): (485, 600, 72, 80, 6, 0, 4, 29, 36, 1, 0, 0, 0, 0, 0, 508, 533, 0),
+    ('below', 'event'): (30, 46, 11, 14, 6, 0, 0, 3, 5, 4, 0, 0, 0, 1, 1, 18, 15, 0),
+    ('below', 'admit'): (304, 424, 62, 71, 14, 0, 0, 44, 49, 9, 0, 0, 0, 3, 4, 419, 437, 0),
+    ('below', 'plan'): (592, 755, 58, 59, 42, 0, 0, 5, 9, 0, 0, 0, 0, 1, 0, 244, 282, 0),
+    ('below', 'submit'): (485, 600, 72, 80, 6, 0, 4, 29, 36, 1, 0, 0, 0, 0, 0, 508, 533, 0),
+    ('tab', 'event'): (30, 46, 11, 14, 6, 0, 0, 3, 5, 4, 0, 0, 0, 1, 1, 18, 15, 0),
+    ('tab', 'admit'): (304, 424, 62, 71, 14, 0, 0, 44, 49, 9, 0, 0, 0, 3, 4, 419, 437, 0),
+    ('tab', 'plan'): (473, 609, 44, 44, 36, 0, 0, 5, 10, 0, 0, 0, 0, 1, 0, 217, 248, 0),
+    ('tab', 'submit'): (770, 1008, 117, 123, 12, 0, 1, 49, 52, 1, 0, 0, 0, 0, 0, 825, 904, 0),
+    ('redirect', 'event'): (30, 46, 11, 14, 6, 0, 0, 3, 5, 4, 0, 0, 0, 1, 1, 18, 15, 0),
+    ('redirect', 'admit'): (306, 425, 62, 71, 14, 0, 0, 44, 49, 9, 0, 0, 0, 3, 4, 425, 445, 0),
+    ('redirect', 'plan'): (544, 704, 55, 56, 41, 0, 0, 4, 8, 0, 0, 0, 0, 1, 0, 236, 272, 0),
+    ('redirect', 'submit'): (484, 595, 69, 75, 6, 0, 4, 26, 35, 1, 0, 0, 0, 0, 0, 509, 533, 0),
+    ('native-tab', 'event'): (30, 46, 11, 14, 6, 0, 0, 3, 5, 4, 0, 0, 0, 1, 1, 18, 15, 0),
+    ('native-tab', 'admit'): (299, 418, 61, 70, 14, 0, 0, 44, 49, 9, 0, 0, 0, 3, 4, 417, 435, 0),
+    ('native-tab', 'plan'): (551, 832, 78, 80, 64, 0, 0, 4, 14, 0, 0, 0, 0, 5, 0, 240, 356, 0),
+    ('native-tab', 'submit'): (562, 759, 93, 99, 12, 0, 1, 46, 49, 1, 0, 0, 0, 0, 0, 577, 648, 0),
 }
 PLACEMENT_ADMISSION_WORK = {
     ('platform', 'absent'): (1, 1, 1, 1, 1, 2, 0, 0),
@@ -1311,19 +1314,30 @@ def check_costs(output):
                 sys.exit(f"{route}: expected {metric}={allowed}, got {actual}. {ownership}")
 
 
-def debugger_output(lldb, binary, fixture, option, commands):
+GITHUB_DEBUGGER_BASELINE_SECONDS = 67
+
+
+def debugger_output(lldb, binary, fixture, option, commands, *, deadline):
     args = [lldb, "--batch"]
     for command in commands:
         args.extend(("-o", command))
-    result = subprocess.run(args + ["--", binary, fixture, option],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(f"Starting LLDB probe {option}", flush=True)
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 0:
+        sys.exit(f"LLDB time budget exhausted before {option}")
+    try:
+        result = subprocess.run(args + ["--", binary, fixture, option], timeout=remaining,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except subprocess.TimeoutExpired as error:
+        output = (error.stdout or b"").decode(errors="replace")
+        sys.exit(f"LLDB probes exceeded {GITHUB_DEBUGGER_BASELINE_SECONDS}s during {option}\n{output}")
     if result.returncode or "exited with status = 0" not in result.stdout:
         sys.exit(result.stdout)
     return result.stdout
 
 
-def check_workspace_result_reads(lldb, binary, fixture):
-    output = debugger_output(lldb, binary, fixture, "--workspace-keys", (
+def check_workspace_result_reads(binary, probe):
+    output = probe("--workspace-keys", (
         "settings set target.inline-breakpoint-strategy always",
         f'breakpoint set -s {binary.name} -f CommandHandler+Actions.swift -m false -p "controller[.]activeWorkspace[(][)]" -G true',
         "breakpoint set -s libScriptARC.dylib -n script_arc_end -G true",
@@ -1361,21 +1375,21 @@ def line_probe(source, marker):
     return f"-f {source} -l {lines[0]} -m false"
 
 
-def check_delivery(lldb, binary, fixture):
+def check_delivery(binary, probe):
     probes = [
         '-f ConfigScriptEventObservers+WindowState.swift -p "let event = ConfigScriptWindowTitle"',
         '-f ConfigScriptCallbackQueue.swift -p "let key = WindowStateKey.window\\(\\.windowTitle,"',
         line_probe("ConfigScriptReadSnapshot.swift", "let limit = sections * ConfigScriptSnapshot.byteLimit"),
     ]
     commands = ["settings set target.inline-breakpoint-strategy always"]
-    for probe in probes:
-        commands.append(f"breakpoint set -s {binary.name} {probe} -G true")
+    for location in probes:
+        commands.append(f"breakpoint set -s {binary.name} {location} -G true")
     listing = "breakpoint list " + " ".join(str(i) for i in range(1, len(probes) + 1))
     commands += [
         "breakpoint set -n script_arc_checkpoint", "run", listing,
         "continue", listing, "continue",
     ]
-    output = debugger_output(lldb, binary, fixture, "--observe-delivery", commands)
+    output = probe("--observe-delivery", commands)
     reports = re.findall(re.escape("(lldb) " + listing) + r"\n(.+?)(?=\(lldb\) continue)", output, re.S)
     if len(reports) != 2:
         sys.exit(output)
@@ -1395,7 +1409,7 @@ def check_delivery(lldb, binary, fixture):
             sys.exit(f"{label} expected {expected}, observed {counts}\n" + report)
 
 
-def check_detail_platform_reads(lldb, binary, fixture):
+def check_detail_platform_reads(probe):
     probes = (
         ("AX", "AXUIElementCopyAttributeValue"),
         ("SkyLight", "SLSMainConnectionID"),
@@ -1421,7 +1435,7 @@ def check_detail_platform_reads(lldb, binary, fixture):
     listing = "breakpoint list " + " ".join(map(str, numbers))
     for _ in scopes:
         commands.extend((listing, "continue", listing, "continue"))
-    output = debugger_output(lldb, binary, fixture, "--details-platform", commands)
+    output = probe("--details-platform", commands)
     reports = re.findall(re.escape("(lldb) " + listing) + r"\n(.+?)(?=\(lldb\) continue)", output, re.S)
     if len(reports) != 2 * len(scopes):
         sys.exit("Missing detail platform scope boundaries\n" + output)
@@ -1443,6 +1457,8 @@ def check_detail_platform_reads(lldb, binary, fixture):
 if __name__ == "__main__":
     check_costs(Path(sys.argv[4]).read_text())
     lldb, binary, fixture = map(Path, sys.argv[1:4])
-    check_delivery(lldb, binary, fixture)
-    check_workspace_result_reads(lldb, binary, fixture)
-    check_detail_platform_reads(lldb, binary, fixture)
+    deadline = time.monotonic() + GITHUB_DEBUGGER_BASELINE_SECONDS if os.getenv("GITHUB_ACTIONS") == "true" else None
+    probe = partial(debugger_output, lldb, binary, fixture, deadline=deadline)
+    check_delivery(binary, probe)
+    check_workspace_result_reads(binary, probe)
+    check_detail_platform_reads(probe)

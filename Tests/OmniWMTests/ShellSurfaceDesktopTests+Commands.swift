@@ -78,7 +78,10 @@ extension ShellSurfaceDesktopTests {
                     status = "clipboard-command"
                 end)),
             },
-            action("workspace-next", run("switch-workspace next", "workspace-next")),
+            ui.row {
+                action("workspace-next", run("switch-workspace next", "workspace-next")),
+                action("flex-click", invokeFlex),
+            },
             """
         }
 
@@ -124,10 +127,12 @@ extension ShellSurfaceDesktopTests {
 
     func exerciseCommands(
         _ commands: Commands, on surface: Surface, controller: WMController,
-        monitor: Monitor.ID, testsKeyboard: Bool = false
+        monitor: Monitor.ID, testsKeyboard: Bool = false, flexButton: String = "flex"
     ) async throws {
         try setCommandMonitors(controller.workspaceManager, origin: monitor, window: surface.window)
-        try await rendered("monitor", on: surface) { try surface.click("monitor") }
+        try await expectPackageCommandLog(on: surface) {
+            try await rendered("monitor", on: surface) { try surface.click("monitor") }
+        }
         XCTAssertEqual(controller.workspaceManager.interactionMonitorId, monitor)
 
         try await expectPackageCommandLog(on: surface) {
@@ -142,6 +147,7 @@ extension ShellSurfaceDesktopTests {
             commands.flex,
             on: surface,
             controller: controller,
+            button: flexButton,
             testsKeyboard: testsKeyboard
         )
     }
@@ -149,7 +155,9 @@ extension ShellSurfaceDesktopTests {
     func exerciseCallbackCommand(on surface: Surface, controller: WMController) async throws {
         let monitor = try surface.screenMonitor()
         try setCommandMonitors(controller.workspaceManager, origin: monitor, window: surface.window)
-        try await rendered("clipboard-command", on: surface) { try surface.click("clipboard-command") }
+        try await expectPackageCommandLog(on: surface) {
+            try await rendered("clipboard-command", on: surface) { try surface.click("clipboard-command") }
+        }
         XCTAssertEqual(controller.workspaceManager.interactionMonitorId, monitor)
     }
 
@@ -233,7 +241,7 @@ extension ShellSurfaceDesktopTests {
     }
 
     private func exerciseFlex(
-        _ command: String, on surface: Surface, controller: WMController, testsKeyboard: Bool
+        _ command: String, on surface: Surface, controller: WMController, button: String, testsKeyboard: Bool
     ) async throws {
         defer { controller.stopConfigScript() }
         let queue = try await installFlexCommand(command, controller: controller)
@@ -242,7 +250,7 @@ extension ShellSurfaceDesktopTests {
         let initialEntries = omni_config_vm_entry_count()
         let nativeAttempt = 1
         try await rendered(Commands.flexStatus(attempt: nativeAttempt, accepted: true), on: surface) {
-            try surface.click("flex")
+            try surface.click(button)
         }
         await queue.waitUntilParked()
         assertConfigVMEntries(1, since: initialEntries)
@@ -254,7 +262,7 @@ extension ShellSurfaceDesktopTests {
             defer { controller.isLockScreenActive = false }
             try await expectPackageCommandLog(on: surface) {
                 try await rendered(Commands.flexStatus(attempt: lockedAttempt, accepted: true), on: surface) {
-                    try surface.click("flex")
+                    try surface.click(button)
                 }
             }
             await queue.waitUntilParked()

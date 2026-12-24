@@ -224,13 +224,19 @@ final class HiddenBarClickForwarder {
                   mouseCursorPosition: point,
                   mouseButton: .right
               )
-        else { return false }
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(250))
-        let panels = ShellFocusPanel.beginMousePassThrough(at: point)
+        else {
+            MouseTrace.record("menu.right unavailable pid=\(target.pid)")
+            return false
+        }
+        var panels = ShellFocusPanel.beginMousePassThrough(at: point)
         defer { panels.forEach { $0.endMousePassThrough() } }
-        guard await itemService.isHitTarget(target, before: deadline, retrying: !panels.isEmpty), !Task.isCancelled,
+        guard await isUncovered(target, at: point, holding: &panels), !Task.isCancelled,
               itemService.isRunning, !CGEventSource.buttonState(.combinedSessionState, button: .left),
-              !CGEventSource.buttonState(.combinedSessionState, button: .right) else { return false }
+              !CGEventSource.buttonState(.combinedSessionState, button: .right)
+        else {
+            MouseTrace.record("menu.right aborted pid=\(target.pid) cancelled=\(Task.isCancelled)")
+            return false
+        }
         let pointer = pointer
         let previous = pointer.location()
         let motionCounts = pointer.motion()
@@ -243,13 +249,40 @@ final class HiddenBarClickForwarder {
         let tag = SyntheticClickAcknowledgement.tag()
         up.setIntegerValueField(.eventSourceUserData, value: tag)
         dispatched?.send()
+        MouseTrace.record("menu.right post pid=\(target.pid)")
         let delivered = await pointer.deliver(tag) {
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
         }
+        MouseTrace.record("menu.right ack=\(delivered) pid=\(target.pid)")
         guard delivered else { return false }
         pointer.restore(previous, from: point, since: motionCounts)
         return true
+    }
+
+    private func isUncovered(
+        _ target: ResolvedMenuBarItem,
+        at point: CGPoint,
+        holding panels: inout [ShellFocusPanel]
+    ) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(250))
+        let hit = await itemService.isHitTarget(target, before: deadline, retrying: !panels.isEmpty)
+        MouseTrace.record("menu.right first hit=\(hit) panels=\(panels.count) pid=\(target.pid)")
+        if hit { return true }
+        guard !Task.isCancelled else { return false }
+        let framing = ShellFocusPanel.beginMousePassThrough(
+            at: point, includingTransparentContent: true, excluding: panels
+        )
+        panels += framing
+        guard !framing.isEmpty else {
+            MouseTrace.record("menu.right noMorePanels pid=\(target.pid)")
+            return false
+        }
+        let uncovered = await itemService.isHitTarget(
+            target, before: ContinuousClock.now.advanced(by: .milliseconds(250)), retrying: true
+        )
+        MouseTrace.record("menu.right expanded hit=\(uncovered) panels=\(panels.count) pid=\(target.pid)")
+        return uncovered
     }
 
     private func scheduleMenuOpenDiagnostic(bundleID: String) {

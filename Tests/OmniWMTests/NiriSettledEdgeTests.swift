@@ -72,6 +72,66 @@ final class NiriSettledEdgeTests: XCTestCase {
         }
     }
 
+    func testImmediateFullWidthSwitchParksAdjacentColumnsButPreservesAnimatedReveal() {
+        let controller = WindowAdmissionTestSupport.controller()
+        for trailing in [false, true] {
+            let fixture = makeFixture(screenSpan: 1800, trailing: trailing)
+            let screen = fixture.area.viewFrame
+            let working = fixture.area.workingFrame
+            let monitor = Monitor(
+                id: .init(displayId: 991), displayId: 991, frame: screen, visibleFrame: screen,
+                hasNotch: false, name: "FullWidth"
+            )
+            let incoming = fixture.tokens[fixture.state.activeColumnIndex]
+            let outgoing = fixture.tokens[fixture.fringeIndex]
+            let snapshot = NiriWorkspaceSnapshot(
+                workspaceId: fixture.workspaceId,
+                monitor: LayoutMonitorSnapshot(
+                    monitorId: monitor.id, displayId: 991, frame: screen, visibleFrame: screen,
+                    workingFrame: working, fullscreenLayoutFrame: screen, scale: 2, orientation: .horizontal
+                ),
+                windows: fixture.tokens.map {
+                    .init(token: $0, constraints: .unconstrained, hiddenState: nil, layoutReason: .standard)
+                },
+                excludedTokens: [], plannedSeq: 0, viewportState: fixture.state, preferredFocusToken: nil,
+                hasCompletedInitialRefresh: true, useScrollAnimationPath: false, removalSeed: nil, gap: 16,
+                niriWorkingFrame: working, fullscreenLayoutFrame: screen, displayRefreshRate: 60,
+                isActiveWorkspace: true, quietArrivalTokens: []
+            )
+            func diff(_ motion: MotionSnapshot) -> WorkspaceLayoutDiff {
+                controller.niriLayoutHandler.computeLayoutPlan(
+                    pass: .init(
+                        motion: motion, wsId: fixture.workspaceId, engine: fixture.engine, monitor: monitor,
+                        orientation: .horizontal, insetFrame: working, gap: snapshot.gap,
+                        windows: snapshot.windows, windowTokens: fixture.tokens
+                    ),
+                    state: fixture.state, selection: (false, nil),
+                    arrival: .init(hasNewWindowArrival: false, shouldStartScrollForNewWindow: false),
+                    snapshot: snapshot
+                ).diff
+            }
+
+            let instant = diff(.disabled)
+            XCTAssertTrue(instant.parksFullWidthNeighbors)
+            XCTAssertEqual(instant.frameChanges.map(\.token), [incoming])
+            XCTAssertEqual(instant.frameChanges.first?.frame.width, working.width - 2 * snapshot.gap)
+            XCTAssertTrue(instant.visibilityChanges.contains {
+                guard case let .hide(token, side) = $0 else { return false }
+                return token == outgoing && side == (trailing ? .left : .right)
+            })
+            let animated = diff(.enabled)
+            XCTAssertFalse(animated.parksFullWidthNeighbors)
+            XCTAssertTrue(animated.visibilityChanges.isEmpty)
+            XCTAssertTrue(animated.frameChanges.contains { $0.token == outgoing })
+
+            let columns = fixture.engine.columns(in: fixture.workspaceId)
+            columns[fixture.state.activeColumnIndex].cachedWidth -= 100
+            let narrower = diff(.disabled)
+            XCTAssertFalse(narrower.parksFullWidthNeighbors)
+            XCTAssertTrue(narrower.visibilityChanges.isEmpty)
+        }
+    }
+
     func testLiveAndDestinationSamplingPreserveUnsettledReveal() throws {
         let fixture = makeFixture()
         let moving = layout(fixture, isSettled: false)
@@ -145,6 +205,43 @@ final class NiriSettledEdgeTests: XCTestCase {
         XCTAssertEqual(try change(frame: frame).frame, frame)
         XCTAssertEqual(try change(frame: frame).components, .all)
         XCTAssertEqual(try XCTUnwrap(layout(fixture, isSettled: true).frames[token]), frame)
+    }
+
+    func testTuckedColumnDefersShrinkingUntilItLeavesTheMinimumEdge() throws {
+        let screenSpan: CGFloat = 3440
+        let fixture = makeFixture(screenSpan: screenSpan, origin: -screenSpan)
+        let controller = WindowAdmissionTestSupport.controller()
+        let token = fixture.tokens[fixture.fringeIndex]
+        let screen = fixture.area.viewFrame
+        let target = try XCTUnwrap(layout(fixture, isSettled: true).frames[token])
+        let borderSpan = screen.width - fixture.area.workingFrame.width
+        let contactX = screen.minX + 1
+        func parkedFrame(width: CGFloat) -> CGRect {
+            CGRect(x: contactX - width, y: screen.minY, width: width, height: screen.height)
+        }
+        let native = parkedFrame(width: target.width.rounded(.up) + borderSpan)
+        func change(_ frame: CGRect) -> LayoutFrameChange {
+            controller.niriLayoutHandler.settledFrameChange(
+                token: token, frame: frame, node: fixture.engine.findNode(for: token, in: fixture.workspaceId),
+                workspace: (fixture.workspaceId, fixture.engine), horizontalEdge: (screen, fixture.state)
+            )
+        }
+
+        controller.axManager.confirmFrameWrite(for: token.windowId, frame: native)
+        let tucked = change(target)
+        XCTAssertEqual(tucked.components, .position)
+        XCTAssertEqual(tucked.frame.minX + native.width, contactX)
+        XCTAssertEqual(tucked.frame.size, native.size)
+        XCTAssertEqual(tucked.frame.maxY, target.maxY)
+
+        let revealed = target.offsetBy(dx: native.width - target.width, dy: 0)
+        XCTAssertEqual(change(revealed).components, .all)
+        XCTAssertEqual(change(revealed).frame, revealed)
+        let narrower = parkedFrame(width: target.width.rounded(.down) - borderSpan)
+        controller.axManager.confirmFrameWrite(for: token.windowId, frame: narrower)
+        XCTAssertEqual(change(target).components, .all)
+        controller.axManager.invalidateAppliedFrame(for: token.windowId)
+        XCTAssertEqual(change(target).components, .all)
     }
 
     func testSelectedFringeAndMeaningfullyPartialColumnsStayUnchanged() throws {

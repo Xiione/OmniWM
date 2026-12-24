@@ -50,12 +50,47 @@ struct LayoutVisibilityApplication {
         prepareVisibility()
         prepareRestores()
         beginReveals()
-        applyHiddenEntries()
+        guard let incoming = incomingColumnWindowIds() else {
+            applyHiddenEntries()
+            applyVisibleEntries()
+            return
+        }
+        refreshController.applyLayoutTransientHides(
+            hiddenEntries, monitor: monitor, isAnimationTick: false, preserveWorkspaceInactive: false,
+            afterFrameWritesOf: incoming
+        ) {
+            applyVisibleEntries()
+        }
+    }
+
+    private mutating func applyVisibleEntries() {
         restoreHiddenEntries()
         clearShownHiddenStates()
         unsuppressVisibleWindows()
         prepareFrames()
         applyFrames()
+    }
+
+    private func incomingColumnWindowIds() -> Set<Int>? {
+        guard !hiddenEntries.isEmpty, plan.isActiveWorkspace,
+              !plan.isAnimationTick, !plan.isSlideInFlight, !plan.isInteractiveResize, !plan.isInteractiveMove,
+              diff.parksFullWidthNeighbors || !restoreEntries.isEmpty || !controller.axManager.deferredParkRequests
+                  .isEmpty,
+              controller.isNiriStrip(plan.workspaceId) else { return nil }
+        var incoming = controller.axManager.deferredParkDependencies(for: hiddenTokens)
+        if diff.parksFullWidthNeighbors {
+            for (token, frame) in frameChangeByToken
+                where !hiddenTokens.contains(token) && frame.intersects(plan.monitor.workingFrame)
+            {
+                incoming.insert(token.windowId)
+            }
+        }
+        for (entry, hidden) in restoreEntries
+            where hidden.offscreenSide != nil && entry.axRef != nil && frameChangeByToken[entry.token] != nil
+        {
+            incoming.insert(entry.windowId)
+        }
+        return incoming.isEmpty ? nil : incoming
     }
 
     private func applyHiddenEntries() {
@@ -91,7 +126,7 @@ struct LayoutVisibilityApplication {
 
     private mutating func prepareVisibility() {
         for change in diff.frameChanges {
-            frameChangeByToken[change.token] = change.frame
+            frameChangeByToken[change.token] = change.applicationFrame
         }
 
         for change in diff.visibilityChanges {
@@ -287,7 +322,7 @@ extension LayoutVisibilityApplication {
             if let transactionId = pendingRevealTransactionIdsByToken[change.token] {
                 revealFrameUpdates.append((
                     target: AXFrameApplicationTarget(
-                        pid: entry.pid, window: axRef, frame: change.frame,
+                        pid: entry.pid, window: axRef, frame: change.applicationFrame,
                         widthPresetGeneration: change.widthPresetGeneration
                     ),
                     transactionId: transactionId
@@ -299,7 +334,7 @@ extension LayoutVisibilityApplication {
                         DeferredRevealFrameUpdate(
                             pid: entry.pid,
                             windowId: entry.windowId,
-                            frame: change.frame,
+                            frame: change.applicationFrame,
                             token: change.token
                         )
                     )
@@ -311,7 +346,11 @@ extension LayoutVisibilityApplication {
     }
 
     private func applyHostedFrame(_ change: LayoutFrameChange, entry: WindowState) {
-        guard controller.shellAppWindowManager.setFrame(change.frame, for: entry.token, components: change.components)
+        guard controller.shellAppWindowManager.setFrame(
+            change.applicationFrame,
+            for: entry.token,
+            components: change.components
+        )
         else { return }
         controller.shellAppWindowManager.setHidden(false, for: entry.token)
         guard isDeferredReveal(entry.token) else { return }
@@ -328,17 +367,15 @@ extension LayoutVisibilityApplication {
         guard let axRef = entry.axRef else { return }
         let forceNativeFullscreenRestoreApply = refreshController
             .consumeNativeFullscreenRestoredFrameApply(for: change.token)
-        if change.forceApply {
-            controller.axManager.forceApplyNextFrame(for: entry.windowId)
-        }
-        if forceNativeFullscreenRestoreApply {
+        if change.forceApply || forceNativeFullscreenRestoreApply {
             controller.axManager.forceApplyNextFrame(for: entry.windowId)
         }
         let frameUpdate = AXFrameApplicationTarget(
             pid: entry.pid,
             window: axRef,
-            frame: change.frame,
+            frame: change.applicationFrame,
             components: change.components,
+            restoresNativeFullscreen: forceNativeFullscreenRestoreApply,
             allowsPostConfirmationReversion: change.allowsPostConfirmationReversion,
             widthPresetGeneration: change.widthPresetGeneration
         )
@@ -354,6 +391,9 @@ extension LayoutVisibilityApplication {
             frameUpdates,
             isAnimationTick: plan.isAnimationTick,
             isInteractiveResize: plan.isInteractiveResize,
+            displayId: monitor.displayId,
+            workspaceId: plan.workspaceId,
+            refreshController: refreshController,
             controller: controller
         )
         refreshController.applyWorkspaceMonitorRelocationFrameUpdates(
@@ -391,7 +431,10 @@ extension LayoutVisibilityApplication {
                         with: result,
                         transactionId: transactionId
                     )
-                }
+                },
+                animationDisplay: plan.isInteractiveResize ? nil : refreshController.frameAnimationDisplay(
+                    on: monitor.displayId, in: plan.workspaceId, isAnimationTick: plan.isAnimationTick
+                )
             )
         }
     }

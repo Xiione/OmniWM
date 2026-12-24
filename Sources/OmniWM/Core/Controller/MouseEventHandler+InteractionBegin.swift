@@ -6,7 +6,8 @@ import Foundation
 
 extension MouseEventHandler {
     func beginNiriGestureMove(
-        window: NiriWindow, engine: NiriLayoutEngine, wsId: WorkspaceDescriptor.ID, at location: CGPoint
+        window: NiriWindow, engine: NiriLayoutEngine, wsId: WorkspaceDescriptor.ID, at location: CGPoint,
+        source: MouseInputState.InteractionSource = .trackpadGesture
     ) -> Bool {
         guard let controller, liveDragSession == nil, let context = liveColumnContext(for: wsId)
         else { return false }
@@ -25,7 +26,7 @@ extension MouseEventHandler {
 
         state.isMoving = true
         state.moveLayout = .niri
-        state.activeInteractionSource = .trackpadGesture
+        state.activeInteractionSource = source
         startCarryingNiriWindow(
             .init(token: window.token, anchorLocation: location, startFrame: frame), in: context, layoutStart: start,
             referenceOffset: context.primaryStart(of: frame) + context.primarySpan(of: frame) / 2
@@ -57,7 +58,7 @@ extension MouseEventHandler {
             workspaceId: wsId,
             monitor: monitor
         )
-        controller.niriLayoutHandler.cancelActiveAnimations(for: wsId)
+        controller.niriLayoutHandler.cancelActiveAnimations(for: wsId, finishFocusWarp: false)
         let currentViewOffset = controller.workspaceManager.niriViewportState(for: wsId).viewOffset
         guard engine.interactiveResizeBegin(
             windowId: tiledWindow.id,
@@ -79,7 +80,8 @@ extension MouseEventHandler {
     }
 
     func beginDwindleGestureMove(
-        token: WindowToken, engine: DwindleLayoutEngine, wsId: WorkspaceDescriptor.ID, at location: CGPoint
+        token: WindowToken, engine: DwindleLayoutEngine, wsId: WorkspaceDescriptor.ID, at location: CGPoint,
+        source: MouseInputState.InteractionSource = .trackpadGesture
     ) -> Bool {
         guard let controller,
               let frame = engine.presentedFrame(for: token, in: wsId, at: controller.animationClock.now())
@@ -92,7 +94,7 @@ extension MouseEventHandler {
 
         state.isMoving = true
         state.moveLayout = .dwindle
-        state.activeInteractionSource = .trackpadGesture
+        state.activeInteractionSource = source
         NSCursor.closedHand.set()
         return true
     }
